@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { Bell, BellOff, Plus, Share, Smartphone } from "lucide-react";
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Share,
+  Smartphone,
+  Zap,
+} from "lucide-react";
 
 import {
   getPushStatus,
@@ -9,7 +19,7 @@ import {
   subscribePush,
   unsubscribePush,
 } from "@/lib/api/push.functions";
-import { Button, ErrorNote, GlassCard, SuccessNote, Toggle } from "./ui";
+import { Badge, Button, ErrorNote, Section, SettingsRow, SuccessNote, Toggle } from "./ui";
 
 /*
   Phone notifications (Web Push).
@@ -233,135 +243,189 @@ export function PushCard() {
   const on = Boolean(status?.thisDevice && permission === "granted");
 
   return (
-    <GlassCard index={1} className="p-6">
-      <div className="flex items-center gap-2.5">
-        <Bell className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">Phone notifications</p>
-        {on && (
-          <span className="ml-auto rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
-            On
-          </span>
-        )}
-      </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        A buzz on your lock screen the moment a customer books, cancels or moves a job online.
-        Bookings you make yourself in the admin don't notify unless you turn on "My own changes too".
-      </p>
-
+    <Section
+      title="Phone notifications"
+      description={
+        <>
+          A buzz on your lock screen the moment a customer books, cancels or moves a job online.
+          Bookings you make yourself in the admin don't notify unless you turn on "My own changes
+          too".
+        </>
+      }
+      actions={
+        on ? (
+          <Badge variant="soft" tone="success">
+            <Bell className="h-3 w-3" /> On for this device
+          </Badge>
+        ) : support === "ok" && status ? (
+          <Badge>Off on this device</Badge>
+        ) : undefined
+      }
+    >
       <AnimatePresence>
-        {error && <ErrorNote>{error}</ErrorNote>}
-        {ok && <SuccessNote>{ok}</SuccessNote>}
+        {(error || ok) && (
+          <div className="mb-4">
+            {error ? <ErrorNote>{error}</ErrorNote> : <SuccessNote>{ok}</SuccessNote>}
+          </div>
+        )}
       </AnimatePresence>
 
+      {/* Still working out what this device can do. */}
+      {(support === null || (support === "ok" && !status)) && !error && (
+        <p className="flex items-center gap-2 py-4 text-[13px] text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Checking this device…
+        </p>
+      )}
+
       {support === "ios-not-installed" && (
-        <div className="mt-5 rounded-2xl border border-[var(--line-2)] bg-[var(--fill-1)] p-4">
-          <p className="text-[13px] font-semibold text-foreground">On iPhone, add the admin to your Home Screen first</p>
-          <p className="mt-1 text-[12px] text-muted-foreground">
-            Apple only allows notifications from web apps opened from the Home Screen (iOS 16.4 or later).
+        <div className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-4 sm:p-5">
+          <p className="text-[13.5px] font-semibold text-foreground">
+            On iPhone, add the admin to your Home Screen first
           </p>
-          <ol className="mt-3 space-y-2.5 text-[13px] text-foreground">
-            <li className="flex items-center gap-2.5">
+          <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
+            Apple only allows notifications from web apps opened from the Home Screen (iOS 16.4 or
+            later).
+          </p>
+          <ol className="mt-4 space-y-3 text-[13px] text-foreground">
+            <li className="flex items-center gap-3">
               <Step n={1} />
-              Tap <Share className="inline h-4 w-4 text-primary" /> <strong className="font-semibold">Share</strong> in
-              Safari
+              <span>
+                Tap <Share className="inline h-4 w-4 align-[-3px] text-muted-foreground" />{" "}
+                <strong className="font-semibold">Share</strong> in Safari
+              </span>
             </li>
-            <li className="flex items-center gap-2.5">
+            <li className="flex items-center gap-3">
               <Step n={2} />
-              Choose <Plus className="inline h-4 w-4 text-primary" />{" "}
-              <strong className="font-semibold">Add to Home Screen</strong>
+              <span>
+                Choose <Plus className="inline h-4 w-4 align-[-3px] text-muted-foreground" />{" "}
+                <strong className="font-semibold">Add to Home Screen</strong>
+              </span>
             </li>
-            <li className="flex items-center gap-2.5">
+            <li className="flex items-center gap-3">
               <Step n={3} />
-              Open <Smartphone className="inline h-4 w-4 text-primary" /> the new icon, come back here, tap Turn on
+              <span>
+                Open <Smartphone className="inline h-4 w-4 align-[-3px] text-muted-foreground" />{" "}
+                the new icon, come back here, tap Turn on
+              </span>
             </li>
           </ol>
         </div>
       )}
 
       {support === "unsupported" && (
-        <p className="mt-5 rounded-2xl border border-[var(--line-2)] bg-[var(--fill-1)] p-4 text-[12.5px] text-muted-foreground">
-          This browser can't receive notifications. Use Chrome, Edge, Firefox or Safari 16+, or the admin app on
-          your phone.
+        <p className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-4 text-[12.5px] leading-relaxed text-muted-foreground">
+          This browser can't receive notifications. Use Chrome, Edge, Firefox or Safari 16+, or the
+          admin app on your phone.
         </p>
       )}
 
       {support === "ok" && status && (
-        <div className="mt-5 space-y-5">
-          {permission === "denied" ? (
-            <p className="rounded-2xl border border-amber-400/30 bg-amber-400/[0.07] p-4 text-[12.5px] leading-relaxed text-foreground">
-              Notifications are blocked for this app. On iPhone: <strong>Settings → Notifications</strong>, find the
-              admin app and allow them. In a browser: the site settings next to the address bar.
-            </p>
-          ) : on ? (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="primary" loading={busy === "test"} onClick={test}>
-                <Bell className="h-3.5 w-3.5" /> Send a test
+        <div>
+          <SettingsRow
+            label="This device"
+            description={
+              on
+                ? `${deviceLabel()} is receiving notifications. Send a test to check delivery end to end.`
+                : `Turn notifications on for ${deviceLabel() === "This device" ? "this device" : `this ${deviceLabel()}`}. Each phone or computer is switched on separately.`
+            }
+          >
+            {permission === "denied" ? (
+              <div className="flex items-start gap-2.5 rounded-[12px] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] px-4 py-3 ring-1 ring-inset ring-[color-mix(in_srgb,var(--warning)_26%,transparent)]">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                <p className="text-[12.5px] leading-relaxed text-foreground">
+                  Notifications are blocked for this app. On iPhone:{" "}
+                  <strong>Settings → Notifications</strong>, find the admin app and allow them. In a
+                  browser: the site settings next to the address bar.
+                </p>
+              </div>
+            ) : on ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" loading={busy === "test"} onClick={test}>
+                    <Bell className="h-3.5 w-3.5" /> Send a test
+                  </Button>
+                  <Button loading={busy === "local"} onClick={localTest}>
+                    <Zap className="h-3.5 w-3.5" /> Test this phone only
+                  </Button>
+                </div>
+                {/* Repair and switch-off are the rarer actions: quieter, on their own line. */}
+                <div className="flex flex-wrap gap-1">
+                  <Button variant="ghost" size="sm" loading={busy === "repair"} onClick={repair}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Re-register this device
+                  </Button>
+                  <Button variant="ghost" size="sm" loading={busy === "off"} onClick={turnOff}>
+                    <BellOff className="h-3.5 w-3.5" /> Turn off on this device
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button variant="primary" loading={busy === "on"} onClick={turnOn}>
+                <Bell className="h-3.5 w-3.5" /> Turn on for this device
               </Button>
-              <Button loading={busy === "local"} onClick={localTest}>
-                Test this phone only
-              </Button>
-              <Button loading={busy === "repair"} onClick={repair}>
-                Re-register this device
-              </Button>
-              <Button loading={busy === "off"} onClick={turnOff}>
-                <BellOff className="h-3.5 w-3.5" /> Turn off on this device
-              </Button>
-            </div>
-          ) : (
-            <Button variant="primary" loading={busy === "on"} onClick={turnOn}>
-              <Bell className="h-3.5 w-3.5" /> Turn on for this device
-            </Button>
-          )}
+            )}
+          </SettingsRow>
 
-          <div className="space-y-3.5 border-t border-[var(--line-1)] pt-4">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">Notify me about</p>
-            {EVENTS.map((e) => (
-              <Toggle
-                key={e.id}
-                checked={status.events.includes(e.id)}
-                onChange={(v) => toggleEvent(e.id, v)}
-                label={e.label}
-                hint={e.hint}
-              />
-            ))}
-          </div>
+          <SettingsRow
+            label="Notify me about"
+            description="Applies to every device that has notifications on. Saves as you switch."
+          >
+            <div className="space-y-4">
+              {EVENTS.map((e) => (
+                <Toggle
+                  key={e.id}
+                  checked={status.events.includes(e.id)}
+                  onChange={(v) => toggleEvent(e.id, v)}
+                  label={e.label}
+                  hint={e.hint}
+                />
+              ))}
+            </div>
+          </SettingsRow>
 
           {/* Every registered device and how its last delivery went — so a
               failure says what happened instead of looking like silence. */}
           {status.devices.length > 0 && (
-            <div className="space-y-2 border-t border-[var(--line-1)] pt-4">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                Devices ({status.devices.length})
-              </p>
-              {status.devices.map((d, i) => (
-                <div key={i} className="rounded-xl border border-[var(--line-2)] bg-[var(--fill-1)] px-3 py-2.5">
-                  <p className="flex items-center gap-2 text-[12.5px] font-semibold text-foreground">
-                    <span
-                      className={`h-2 w-2 rounded-full ${d.lastError ? "bg-amber-400" : d.lastOkAt ? "bg-emerald-500" : "bg-[var(--fill-3)]"}`}
-                    />
-                    {d.label || "Device"}
-                    {d.isThis && <span className="font-normal text-muted-foreground">· this device</span>}
-                  </p>
-                  <p className="mt-0.5 text-[11.5px] text-muted-foreground">
-                    {d.lastError
-                      ? `Last attempt failed ${new Date(d.lastErrorAt!).toLocaleString()}: ${d.lastError}`
-                      : d.lastOkAt
-                        ? `Last delivered ${new Date(d.lastOkAt).toLocaleString()}`
-                        : `Added ${new Date(d.createdAt).toLocaleDateString()} · nothing sent yet`}
-                  </p>
-                </div>
-              ))}
-            </div>
+            <SettingsRow
+              label={`Devices (${status.devices.length})`}
+              description="Each registered phone or computer and how its last notification went."
+            >
+              <div className="overflow-hidden rounded-[12px] ring-1 ring-inset ring-[var(--line-1)]">
+                {status.devices.map((d, i) => (
+                  <div
+                    key={i}
+                    className="border-b border-[var(--line-1)] bg-[var(--card)] px-3.5 py-3 last:border-0"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[13px] font-medium text-foreground">{d.label || "Device"}</p>
+                      {d.isThis && <Badge variant="soft">This device</Badge>}
+                      <Badge
+                        className="ml-auto"
+                        tone={d.lastError ? "warning" : d.lastOkAt ? "success" : "neutral"}
+                      >
+                        {d.lastError ? "Failed" : d.lastOkAt ? "Delivered" : "Nothing sent yet"}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+                      {d.lastError
+                        ? `Last attempt failed ${new Date(d.lastErrorAt!).toLocaleString()}: ${d.lastError}`
+                        : d.lastOkAt
+                          ? `Last delivered ${new Date(d.lastOkAt).toLocaleString()}`
+                          : `Added ${new Date(d.createdAt).toLocaleDateString()} · nothing sent yet`}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </SettingsRow>
           )}
         </div>
       )}
-    </GlassCard>
+    </Section>
   );
 }
 
 function Step({ n }: { n: number }) {
   return (
-    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[11.5px] font-bold text-primary">
+    <span className="tnum flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--card)] text-[11.5px] font-semibold text-foreground ring-1 ring-inset ring-[var(--line-2)] shadow-[var(--edge-light)]">
       {n}
     </span>
   );

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AnimatePresence, motion, type PanInfo } from "motion/react";
 import {
   Ban,
+  CalendarDays,
   Car,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -39,10 +39,9 @@ import {
   money,
 } from "@/components/admin/ui";
 import { NewAppointmentDialog } from "@/components/admin/NewAppointmentDialog";
-import { Timeline } from "@/components/admin/calendar/Timeline";
-import { DayColumn } from "@/components/admin/calendar/DayColumn";
+import { TimeGrid, type GridDay } from "@/components/admin/calendar/TimeGrid";
 import {
-  PACKAGE_LEGEND,
+  PACKAGE_LAYERS,
   addDays,
   clock,
   buildContents,
@@ -51,6 +50,7 @@ import {
   jobColor,
   monthGrid,
   nowInZone,
+  packageOf,
   range,
   toMinutes,
   vehicleLine,
@@ -69,17 +69,45 @@ export const Route = createFileRoute("/admin/calendar")({
   component: CalendarPage,
 });
 
-type View = "day" | "week" | "month";
-type Filter = "all" | "jobs" | "google" | "off";
+/*
+  /admin/calendar, laid out like the Billables calendar the owner picked:
+  one flat surface that fills the sheet — a title bar, a toolbar (Today,
+  arrows, the date range; Month / Week / Day / Agenda and New appointment on
+  the right), the board, and a right rail with a mini month, a where-switch,
+  Layers with toggles, Calendars and the day's availability. Below xl the rail
+  folds behind the sliders button; on a phone the Day view gets a strip of
+  days and a floating +.
+*/
+
+type View = "day" | "week" | "month" | "agenda";
+type Where = "all" | "mobile" | "shop";
 type Settings = Awaited<ReturnType<typeof getAdminSettings>>["settings"];
 
+/** What the board shows: hidden layers (package names, "google", "off") and where. */
+interface Show {
+  hidden: Set<string>;
+  where: Where;
+}
+
 const PREFS_KEY = "dbn.admin.calendar.prefs";
+
+const VIEWS: { value: View; label: string }[] = [
+  { value: "month", label: "Month" },
+  { value: "week", label: "Week" },
+  { value: "day", label: "Day" },
+  { value: "agenda", label: "Agenda" },
+];
+const WHERES: { value: Where; label: string }[] = [
+  { value: "all", label: "Everywhere" },
+  { value: "mobile", label: "Mobile" },
+  { value: "shop", label: "Shop" },
+];
 
 function readPrefs(): { view: View; fit: boolean } {
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
     return {
-      view: p.view === "week" || p.view === "month" ? p.view : "day",
+      view: p.view === "week" || p.view === "month" || p.view === "agenda" ? p.view : "day",
       fit: p.fit !== false,
     };
   } catch {
@@ -101,21 +129,28 @@ function scheduleFor(date: string, s: Settings | null): Hours | undefined {
   return (hit?.schedule ?? s.weeklySchedule)?.[weekday];
 }
 
-/** Drop what the "All events" filter hides. */
-function filterDay(day: DayContents | undefined, f: Filter): DayContents {
+function showJob(j: Job, show: Show): boolean {
+  if (show.hidden.has(packageOf(j))) return false;
+  if (show.where === "mobile") return j.location === "mobile";
+  if (show.where === "shop") return j.location !== "mobile";
+  return true;
+}
+
+/** Drop what the layers and the where-switch hide. */
+function filterDay(day: DayContents | undefined, show: Show): DayContents {
   const d = day ?? { timed: [], allDay: [], jobs: [] };
-  if (f === "all") return d;
-  const keep = (k: string) => (f === "jobs" ? k === "job" : f === "google" ? k === "event" : k === "off");
+  const keep = (k: "job" | "event" | "off", j?: Job) =>
+    k === "job" ? showJob(j!, show) : !show.hidden.has(k === "event" ? "google" : "off");
   return {
-    timed: d.timed.filter((t) => keep(t.kind)),
+    timed: d.timed.filter((t) => keep(t.kind, t.kind === "job" ? t.job : undefined)),
     allDay: d.allDay.filter((a) => keep(a.kind)),
-    jobs: f === "jobs" ? d.jobs : [],
+    jobs: d.jobs.filter((j) => showJob(j, show)),
   };
 }
 
-/** Open stretches of at least an hour between everything that blocks time. */
-function freeGaps(day: DayContents | undefined, s: Hours | undefined): [number, number][] {
-  if (!s?.open || day?.allDay.length) return [];
+/** Open stretches of at least `min` minutes between everything that blocks time. */
+function freeGaps(day: DayContents | undefined, s: Hours | undefined, min = 60): [number, number][] {
+  if (!s?.open || day?.allDay.some((a) => a.kind === "off")) return [];
   const blocks = (day?.timed ?? [])
     .filter((t) => t.kind !== "event" || !t.event.free)
     .map((t) => [t.start, t.end] as [number, number])
@@ -127,15 +162,17 @@ function freeGaps(day: DayContents | undefined, s: Hours | undefined): [number, 
     cursor = Math.max(cursor, b);
   }
   if (cursor < s.closeHour * 60) gaps.push([cursor, s.closeHour * 60]);
-  return gaps.filter(([a, b]) => b - a >= 60);
+  return gaps.filter(([a, b]) => b - a >= min);
 }
 
+const net = (j: Job) => (j.totalPrice ?? 0) - (j.discount ?? 0);
+
 /**
- * Phone-sized screen? Phones get vertical layouts (time running down, like
- * Jobber and Square Appointments); wider screens get the horizontal timeline.
- * Rendering one or the other — not both hidden by CSS — keeps the page half
- * the size. The calendar only renders after its data loads client-side, so
- * reading matchMedia during render never meets the server.
+ * Phone-sized screen? Phones get the one-day grid and a week list; wider
+ * screens get the seven-column week. Rendering one or the other — not both
+ * hidden by CSS — keeps the page half the size. The calendar only renders
+ * after its data loads client-side, so reading matchMedia during render never
+ * meets the server.
  */
 function useIsPhone(): boolean {
   const query = "(max-width: 767px)";
@@ -153,53 +190,49 @@ function useIsPhone(): boolean {
 }
 
 /**
- * On a phone the calendar is exactly one screen tall — from where it starts
- * down to the bottom tab bar — and its body scrolls inside, the way a native
- * calendar does. It used to be a 1,900px page on an 852px iPhone: header,
- * then hours, then summaries, all scrolled together.
+ * The calendar is exactly as tall as the screen leaves room for — down to the
+ * bottom tab bar on a phone, or to the bottom of the sheet on a desktop — and
+ * the hours scroll inside it, the way a native calendar does.
  *
  * Measured rather than hard-coded, because the top bar, the tab bar and the
  * iPhone home-indicator inset all vary. The negative bottom margin cancels the
- * padding <main> keeps for the tab bar, which this layout already clears.
+ * padding <main> keeps at the bottom, which this layout fills itself.
  */
-function useFitToScreen(enabled: boolean) {
-  // A callback ref held in state, not useRef: the stage only mounts after the
+function useFitToScreen() {
+  // A callback ref held in state, not useRef: the page only mounts after the
   // loading spinner, and an effect keyed on a plain ref never re-runs when it
   // finally appears (the same trap as the admin theme — CLAUDE.md #14).
   const [el, ref] = useState<HTMLElement | null>(null);
   const [box, setBox] = useState<{ height: number; marginBottom: number } | null>(null);
   useLayoutEffect(() => {
-    if (!enabled) {
-      setBox(null);
-      return;
-    }
     const measure = () => {
       if (!el) return;
-      // offsetTop chain, not getBoundingClientRect: the stage animates in with
+      // offsetTop chain, not getBoundingClientRect: the page animates in with
       // a small translate, which would skew a rect read on the first frame.
       let top = 0;
       for (let n: HTMLElement | null = el; n; n = n.offsetParent as HTMLElement | null) top += n.offsetTop;
       const nav = document.querySelector<HTMLElement>('nav[aria-label="Quick navigation"]');
-      const navH = nav ? nav.getBoundingClientRect().height : 0;
+      const navH = nav && getComputedStyle(nav).display !== "none" ? nav.getBoundingClientRect().height : 0;
       const main = el.closest("main");
       const pb = main ? parseFloat(getComputedStyle(main).paddingBottom) : 0;
-      const gap = 10;
+      // Desktop: the sheet stops 8px above the viewport edge.
+      const below = navH;
       setBox({
-        height: Math.max(440, window.innerHeight - top - navH - gap),
-        marginBottom: -Math.max(0, pb - navH - gap),
+        height: Math.max(480, window.innerHeight - top - below),
+        marginBottom: -Math.max(0, navH ? pb - navH : pb),
       });
     };
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [enabled, el]);
+  }, [el]);
   return { ref, box };
 }
 
 function CalendarPage() {
   const phone = useIsPhone();
-  const fitBox = useFitToScreen(phone);
-  // Phones tuck "Work hours / Full day" and the filter behind a button.
+  const fitBox = useFitToScreen();
+  // Below xl the rail folds behind the sliders button.
   const [showTools, setShowTools] = useState(false);
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -215,14 +248,12 @@ function CalendarPage() {
   const [anchor, setAnchor] = useState(now.date);
   const [view, setViewState] = useState<View>("day");
   const [fit, setFitState] = useState(true);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [show, setShow] = useState<Show>({ hidden: new Set(), where: "all" });
   const [openJob, setOpenJob] = useState<Job | null>(null);
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   // Which way the content slides: +1 forward in time, -1 back, 0 for a
-  // change of view (a plain crossfade). Swapping a day used to blink the whole
-  // body out and in; sliding in the direction you moved is what makes
-  // stepping through days read as one continuous strip.
+  // change of view (a plain crossfade).
   const [dir, setDir] = useState<1 | -1 | 0>(0);
   // Once you have navigated, the late-arriving settings must not yank you
   // back to today (they used to, if you tapped Next in the first second).
@@ -263,6 +294,13 @@ function CalendarPage() {
     setFitState(v);
     save({ fit: v });
   };
+  const toggleLayer = (key: string) =>
+    setShow((s) => {
+      const hidden = new Set(s.hidden);
+      if (hidden.has(key)) hidden.delete(key);
+      else hidden.add(key);
+      return { ...s, hidden };
+    });
 
   // Keep the "now" line moving, and re-anchor once the shop timezone is known.
   useEffect(() => {
@@ -326,21 +364,38 @@ function CalendarPage() {
     return map;
   }, [week, grid, settings]);
 
+  const stepMonth = (by: 1 | -1) => {
+    const d = new Date(`${anchor.slice(0, 7)}-01T12:00:00`);
+    d.setMonth(d.getMonth() + by);
+    goTo(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`);
+  };
   const step = (by: 1 | -1) => {
     if (view === "day") goTo(addDays(anchor, by));
-    else if (view === "week") goTo(addDays(anchor, 7 * by));
-    else {
-      const d = new Date(`${anchor.slice(0, 7)}-01T12:00:00`);
-      d.setMonth(d.getMonth() + by);
-      goTo(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`);
-    }
+    else if (view === "week" || view === "agenda") goTo(addDays(anchor, 7 * by));
+    else stepMonth(by);
   };
 
-  /** Swipe the header sideways on a phone to step, like turning a page. */
+  /** Swipe the toolbar sideways on a phone to step, like turning a page. */
   const onSwipe = (_: unknown, info: PanInfo) => {
     const { x, y } = info.offset;
     if (Math.abs(x) > 56 && Math.abs(x) > Math.abs(y) * 1.4) step(x < 0 ? 1 : -1);
   };
+
+  // Arrow keys step, T jumps to today — unless you are typing somewhere.
+  const keys = useRef({ step, today: () => goTo(now.date) });
+  keys.current = { step, today: () => goTo(now.date) };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, select, [contenteditable], [role=dialog]"))
+        return;
+      if (e.key === "ArrowLeft") keys.current.step(-1);
+      else if (e.key === "ArrowRight") keys.current.step(1);
+      else if (e.key === "t" || e.key === "T") keys.current.today();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const blockDay = async (date: string) => {
     setBusy(true);
@@ -364,44 +419,55 @@ function CalendarPage() {
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!jobs) return <Spinner label="Loading calendar…" />;
 
+  // Agenda runs from the chosen day to the end of what is loaded.
+  const lastLoaded = [...week, ...grid].sort().at(-1)!;
+  const agendaDays: string[] = [];
+  for (let d = anchor; d <= lastLoaded; d = addDays(d, 1)) agendaDays.push(d);
+
   const showingToday =
-    view === "day"
+    view === "day" || view === "agenda"
       ? anchor === now.date
       : view === "week"
         ? week.includes(now.date)
         : anchor.slice(0, 7) === now.date.slice(0, 7);
-  const eyebrow =
+
+  // The range label beside the arrows, worded the way Billables words it.
+  const label =
     view === "day"
-      ? anchor === now.date
-        ? "Today"
-        : anchor === addDays(now.date, 1)
-          ? "Tomorrow"
-          : anchor === addDays(now.date, -1)
-            ? "Yesterday"
-            : fmt(anchor, { weekday: "long" })
-      : view === "week"
-        ? week.includes(now.date)
-          ? "This week"
-          : `Week of ${fmt(week[0], { month: "short", day: "numeric" })}`
-        : fmt(anchor, { year: "numeric" });
-  const title =
-    view === "day"
-      ? fmt(
-          anchor,
-          anchor === now.date
-            ? { weekday: "long", month: "short", day: "numeric" }
-            : // Short month: the weekday is already in the eyebrow above, and
-              // "November 3" next to the Today button got cut off on phones.
-              { month: "short", day: "numeric" },
-        )
+      ? fmt(anchor, phone ? { weekday: "short", month: "short", day: "numeric" } : { weekday: "long", month: "short", day: "numeric" })
       : view === "week"
         ? `${fmt(week[0], { month: "short", day: "numeric" })} – ${fmt(week[6], {
             month: week[0].slice(5, 7) === week[6].slice(5, 7) ? undefined : "short",
             day: "numeric",
-          })}`
-        : fmt(anchor, { month: "long" });
+          })}, ${week[6].slice(0, 4)}`
+        : view === "agenda"
+          ? `From ${fmt(anchor, { weekday: "short", month: "short", day: "numeric" })}`
+          : fmt(anchor, { month: "long", year: "numeric" });
 
-  const day = filterDay(contents.get(anchor), filter);
+  // What the period on screen adds up to, for the title bar.
+  const periodDays =
+    view === "day"
+      ? [anchor]
+      : view === "week"
+        ? week
+        : view === "agenda"
+          ? agendaDays
+          : grid.filter((d) => d.startsWith(anchor.slice(0, 7)));
+  const periodJobs = periodDays.flatMap((d) => filterDay(contents.get(d), show).jobs);
+  const periodValue = periodJobs.reduce((s, j) => s + net(j), 0);
+
+  // Counts per layer for the period, before anything is hidden.
+  const counts: Record<string, number> = { google: 0, off: 0 };
+  for (const p of PACKAGE_LAYERS) counts[p.label] = 0;
+  for (const d of periodDays) {
+    const c = contents.get(d);
+    if (!c) continue;
+    for (const j of c.jobs) counts[packageOf(j)]++;
+    counts.google += c.timed.filter((t) => t.kind === "event").length + c.allDay.filter((a) => a.kind === "event").length;
+    counts.off += c.timed.filter((t) => t.kind === "off").length + c.allDay.filter((a) => a.kind === "off").length;
+  }
+
+  const day = filterDay(contents.get(anchor), show);
   const sched = schedules.get(anchor);
 
   /** Hours on the axis: your working day when "fit" is on, otherwise 6 AM – 10 PM. */
@@ -410,281 +476,256 @@ function CalendarPage() {
     return fit ? fitted : [Math.min(6, fitted[0]), Math.max(22, fitted[1])];
   };
 
+  /** A day off (all-day time off) shows closed, whatever the weekly hours say. */
+  const gridDay = (d: string): GridDay => {
+    const c = filterDay(contents.get(d), show);
+    const off = contents.get(d)?.allDay.some((a) => a.kind === "off");
+    return {
+      date: d,
+      items: c.timed,
+      allDay: c.allDay,
+      schedule: off ? { open: false, openHour: 0, closeHour: 0 } : schedules.get(d),
+      isToday: d === now.date,
+    };
+  };
+
+  const pickDay = (d: string) => {
+    goTo(d);
+    setView("day");
+  };
+
+  const rail = (
+    <RailControls
+      show={show}
+      onWhere={(where) => setShow((s) => ({ ...s, where }))}
+      onToggle={toggleLayer}
+      counts={counts}
+      fit={fit}
+      onFit={setFit}
+      googleConnected={gcal.connected}
+      availability={
+        <TimeOffControls
+          date={anchor}
+          schedule={sched}
+          offs={offsOf(contents.get(anchor))}
+          jobs={day.jobs.length}
+          busy={busy}
+          onBlock={blockDay}
+          onUnblock={unblock}
+        />
+      }
+      date={anchor}
+    />
+  );
+
   return (
     <>
-      <motion.section
+      <motion.div
         ref={fitBox.ref}
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-        className={`cal-stage -mx-2 sm:mx-0 ${phone ? "-mt-4 flex flex-col" : ""}`}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.22 }}
+        className="-mx-4 -mt-6 flex flex-col overflow-clip sm:-mx-8 lg:-mx-8 lg:-mt-6"
         style={fitBox.box ? { height: fitBox.box.height, marginBottom: fitBox.box.marginBottom } : undefined}
       >
-        {/* ------------------------------- head ------------------------------- */}
+        {/* ------------------------------ title bar ----------------------------- */}
+        {!phone && (
+          <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[var(--line-1)] px-5">
+            <CalendarDays className="h-4 w-4 text-muted-foreground" />
+            <h1 className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">Calendar</h1>
+            <p className="tnum ml-auto truncate text-[12.5px] text-muted-foreground">
+              <span className="font-medium text-foreground">{periodJobs.length}</span> job
+              {periodJobs.length === 1 ? "" : "s"} · <span className="font-medium text-foreground">{money(periodValue)}</span>{" "}
+              booked
+            </p>
+          </header>
+        )}
+
+        {/* ------------------------------- toolbar ------------------------------ */}
         <motion.div
-          onPanEnd={onSwipe}
-          style={{ touchAction: "pan-y" }}
-          className={`cal-stage-head relative shrink-0 px-4 sm:px-7 sm:pb-6 sm:pt-7 ${phone ? "pb-3 pt-3.5" : "pb-6 pt-5"}`}
+          onPanEnd={phone ? onSwipe : undefined}
+          style={phone ? { touchAction: "pan-y" } : undefined}
+          className="flex shrink-0 flex-wrap items-center gap-x-1.5 gap-y-2 border-b border-[var(--line-1)] px-3 py-2 sm:px-5"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[12px] font-medium text-[var(--st-ink-soft)] sm:text-[13px]">{eyebrow}</p>
-              <h1 className="truncate text-[24px] font-light leading-tight tracking-[-0.02em] text-[var(--st-ink)] sm:mt-0.5 sm:text-[36px]">
-                {title}
-              </h1>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {/* Only when you have wandered off — otherwise it is noise. */}
-              <AnimatePresence initial={false}>
-                {!showingToday && (
-                  <motion.button
-                    type="button"
-                    initial={{ opacity: 0, scale: 0.85 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.85 }}
-                    transition={{ type: "spring", stiffness: 500, damping: 32 }}
-                    whileTap={{ scale: 0.92 }}
-                    onClick={() => goTo(now.date)}
-                    className="cal-frost h-10 rounded-full px-3.5 text-[13px] font-semibold sm:h-11 sm:px-4"
-                  >
-                    Today
-                  </motion.button>
-                )}
-              </AnimatePresence>
-              {phone && (
-                <RoundButton label="Display options" onClick={() => setShowTools((v) => !v)} active={showTools}>
-                  <SlidersHorizontal className="h-[17px] w-[17px]" />
-                </RoundButton>
-              )}
-              <RoundButton label="Previous" onClick={() => step(-1)}>
-                <ChevronLeft className="h-[18px] w-[18px]" />
-              </RoundButton>
-              <RoundButton label="Next" onClick={() => step(1)}>
-                <ChevronRight className="h-[18px] w-[18px]" />
-              </RoundButton>
-            </div>
-          </div>
-
-          {/* Day / Week / Month */}
-          <div role="tablist" className="cal-frost mt-3 grid grid-cols-3 rounded-full p-1 sm:mt-5">
-            {(
-              [
-                ["day", "Day"],
-                ["week", "Week"],
-                ["month", "Month"],
-              ] as const
-            ).map(([v, label]) => {
-              const active = view === v;
-              return (
-                <button
-                  key={v}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setView(v)}
-                  className="relative rounded-full py-2 text-[13.5px] font-medium sm:py-2.5"
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="cal-seg"
-                      className="cal-frost-active absolute inset-0 rounded-full"
-                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    />
-                  )}
-                  <span
-                    className={`relative transition-opacity duration-200 ${active ? "text-[var(--background)]" : "opacity-70 hover:opacity-100"}`}
-                  >
-                    {label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {view !== "month" && (
-            <Capsules
-              days={week}
-              selected={view === "day" ? anchor : null}
-              today={now.date}
-              contents={contents}
-              schedules={schedules}
-              onPick={(d) => {
-                goTo(d);
-                if (view !== "day") setViewState("day");
-              }}
-            />
-          )}
-
-          {/* Hours shown + filter. Always on screen on desktop; behind the
-              sliders button on a phone, where every row costs timeline. */}
-          <AnimatePresence initial={false}>
-          {(!phone || showTools) && (
-          <motion.div
-            initial={phone ? { height: 0, opacity: 0 } : false}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 420, damping: 38 }}
-            className="overflow-hidden"
+          <button
+            type="button"
+            onClick={() => goTo(now.date)}
+            disabled={showingToday}
+            title="Today (T)"
+            className="cal-btn h-8 px-3 text-[12.5px] font-medium disabled:text-muted-foreground"
           >
-          <div className="mt-3 grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-2.5 sm:mt-4">
-            {/* Said in words, not a bare switch: what the timeline shows. */}
-            <div className="cal-frost flex items-center gap-1 rounded-full p-1" role="radiogroup" aria-label="Hours shown">
-              <Clock className="ml-2 mr-1 h-4 w-4 shrink-0 opacity-70" />
-              {(
-                [
-                  [true, "Work hours"],
-                  [false, "Full day"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={label}
-                  type="button"
-                  role="radio"
-                  aria-checked={fit === value}
-                  onClick={() => setFit(value)}
-                  className="relative flex-1 whitespace-nowrap rounded-full px-2 py-2 text-[12.5px] font-medium"
-                >
-                  {fit === value && (
-                    <motion.span
-                      layoutId="cal-hours"
-                      className="cal-frost-active absolute inset-0 rounded-full"
-                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                    />
-                  )}
-                  <span className={`relative ${fit === value ? "text-[var(--background)]" : "opacity-70"}`}>
-                    {label}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <label className="cal-frost relative flex items-center gap-2 rounded-full px-3.5">
-              <select
-                value={filter}
-                onChange={(e) => setFilter(e.target.value as Filter)}
-                className="h-full w-full cursor-pointer appearance-none bg-transparent py-3 pr-5 text-[12.5px] font-medium text-inherit outline-none"
-                aria-label="Show"
-              >
-                <option value="all">All events</option>
-                <option value="jobs">Jobs only</option>
-                <option value="google">Google events</option>
-                <option value="off">Time off</option>
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 h-4 w-4 opacity-70" />
-            </label>
+            Today
+          </button>
+          <button type="button" onClick={() => step(-1)} aria-label="Previous" title="Previous (←)" className="cal-icon-btn">
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button type="button" onClick={() => step(1)} aria-label="Next" title="Next (→)" className="cal-icon-btn">
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <p className="tnum ml-1 min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.012em] text-foreground">
+            {label}
+          </p>
+
+          <button
+            type="button"
+            onClick={() => setShowTools((v) => !v)}
+            aria-pressed={showTools}
+            aria-label="Layers and display"
+            title="Layers and display"
+            className={`cal-icon-btn xl:hidden ${showTools ? "!bg-[var(--fill-3)] !text-foreground" : ""}`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+          <div className={phone ? "w-full" : ""}>
+            <Segmented value={view} options={VIEWS} onChange={setView} layoutId="cal-view" full={phone} />
           </div>
-          </motion.div>
+          {!phone && (
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--inverse)] px-3 text-[12.5px] font-medium text-[var(--inverse-foreground)] shadow-[inset_0_1px_0_oklch(1_0_0/0.18)] transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-4 w-4" /> New appointment
+            </button>
           )}
-          </AnimatePresence>
         </motion.div>
 
-        {/* ------------------------------- body ------------------------------- */}
-        <div
-          data-cal-scroll
-          className={`cal-stage-body relative px-4 sm:px-7 sm:pb-7 sm:pt-5 ${
-            phone ? "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-24 pt-3" : "pb-5 pt-5"
-          }`}
-        >
-          {/*
-            popLayout: the outgoing view is lifted out of the flow while it
-            slides away, so the incoming one takes its place immediately. No
-            empty frame and no height collapse between them — the two halves
-            of what made switching feel like a blink.
-          */}
-          <AnimatePresence mode="popLayout" initial={false} custom={dir}>
-          <motion.div
-            key={`${view}-${view === "month" ? anchor.slice(0, 7) : view === "week" ? week[0] : anchor}`}
-            custom={dir}
-            variants={slide}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            transition={{ type: "spring", stiffness: 360, damping: 36, mass: 0.7 }}
-          >
-          {view === "day" && (
-            <DayBody
-              phone={phone}
-              date={anchor}
-              day={day}
-              schedule={sched}
-              hours={axis([sched], day.timed)}
-              now={now}
-              busy={busy}
-              googleConnected={gcal.connected}
-              onJob={setOpenJob}
-              onBlock={blockDay}
-              onUnblock={unblock}
-            />
+        {/* Below xl: the rail's controls, folded under the toolbar. */}
+        <AnimatePresence initial={false}>
+          {showTools && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ type: "spring", stiffness: 420, damping: 40 }}
+              className="admin-scroll max-h-[55vh] shrink-0 overflow-y-auto border-b border-[var(--line-1)] xl:hidden"
+            >
+              <div className="p-4 sm:px-5">{rail}</div>
+            </motion.div>
           )}
+        </AnimatePresence>
 
-          {view === "week" && (
-            <WeekBody
-              phone={phone}
-              days={week}
-              contents={contents}
-              filter={filter}
-              schedules={schedules}
-              axis={axis}
-              now={now}
-              onJob={setOpenJob}
-              onDay={(d) => {
-                goTo(d);
-                setView("day");
-              }}
-            />
-          )}
+        <div className="flex min-h-0 flex-1">
+          {/* ------------------------------- board ------------------------------ */}
+          <section className="relative flex min-w-0 flex-1 flex-col">
+            {phone && view === "day" && (
+              <DayStrip
+                days={week}
+                selected={anchor}
+                today={now.date}
+                contents={contents}
+                schedules={schedules}
+                onPick={goTo}
+              />
+            )}
 
-          {view === "month" && (
-            <MonthBody
+            <div className="relative min-h-0 flex-1">
+              <AnimatePresence mode="popLayout" initial={false} custom={dir}>
+                <motion.div
+                  key={`${view}-${view === "month" ? anchor.slice(0, 7) : view === "week" ? week[0] : anchor}`}
+                  custom={dir}
+                  variants={slide}
+                  initial="enter"
+                  animate="center"
+                  exit="exit"
+                  transition={{ type: "spring", stiffness: 380, damping: 38, mass: 0.7 }}
+                  className="absolute inset-0 flex flex-col"
+                >
+                  {view === "day" && (
+                    <TimeGrid
+                      days={[gridDay(anchor)]}
+                      hours={axis([sched], day.timed)}
+                      hourHeight={phone ? 60 : 56}
+                      nowMinute={now.minute}
+                      showHeader={!phone}
+                      showAllDay={day.allDay.length > 0}
+                      onJob={setOpenJob}
+                    />
+                  )}
+
+                  {view === "week" &&
+                    (phone ? (
+                      <Agenda
+                        days={week}
+                        contents={contents}
+                        show={show}
+                        schedules={schedules}
+                        today={now.date}
+                        showEmpty
+                        onJob={setOpenJob}
+                        onDay={pickDay}
+                      />
+                    ) : (
+                      <TimeGrid
+                        days={week.map(gridDay)}
+                        hours={axis(
+                          week.map((d) => schedules.get(d)),
+                          week.flatMap((d) => filterDay(contents.get(d), show).timed),
+                        )}
+                        hourHeight={48}
+                        nowMinute={now.minute}
+                        onJob={setOpenJob}
+                        onDay={pickDay}
+                      />
+                    ))}
+
+                  {view === "month" && (
+                    <MonthBody
+                      phone={phone}
+                      anchor={anchor}
+                      days={grid}
+                      contents={contents}
+                      show={show}
+                      today={now.date}
+                      onDay={pickDay}
+                      onJob={setOpenJob}
+                    />
+                  )}
+
+                  {view === "agenda" && (
+                    <Agenda
+                      days={agendaDays}
+                      contents={contents}
+                      show={show}
+                      schedules={schedules}
+                      today={now.date}
+                      onJob={setOpenJob}
+                      onDay={pickDay}
+                    />
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+
+            {/* Phones: a floating + over the board, like a native calendar. */}
+            {phone && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                onClick={() => setCreating(true)}
+                aria-label="New appointment"
+                className="absolute bottom-4 right-4 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--inverse)] text-[var(--inverse-foreground)] shadow-[inset_0_1px_0_oklch(1_0_0/0.22),0_8px_24px_-8px_oklch(0_0_0/0.45)]"
+              >
+                <Plus className="h-6 w-6" />
+              </motion.button>
+            )}
+          </section>
+
+          {/* -------------------------------- rail -------------------------------- */}
+          <aside className="admin-scroll hidden w-[284px] shrink-0 overflow-y-auto border-l border-[var(--line-1)] p-4 xl:block">
+            <MiniMonth
               anchor={anchor}
+              view={view}
               days={grid}
-              contents={contents}
-              filter={filter}
-              schedules={schedules}
               today={now.date}
-              onDay={(d) => {
-                goTo(d);
-                setView("day");
-              }}
+              contents={contents}
+              onPick={goTo}
+              onMonth={stepMonth}
             />
-          )}
-
-          </motion.div>
-          </AnimatePresence>
-
-          {!phone && (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.01 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => setCreating(true)}
-            style={{ backgroundImage: "var(--gradient-brand)" }}
-            className="mt-6 flex w-full items-center justify-center gap-2.5 rounded-full py-4 text-[15px] font-semibold text-primary-foreground shadow-[var(--shadow-glow)]"
-          >
-            <span className="flex h-6 w-6 items-center justify-center rounded-full border-[1.5px] border-current">
-              <Plus className="h-3.5 w-3.5" />
-            </span>
-            New appointment
-          </motion.button>
-          )}
-
-          <Legend googleConnected={gcal.connected} />
+            <div className="mt-4">{rail}</div>
+          </aside>
         </div>
-
-        {/* Phones: a floating + over the timeline, like a native calendar,
-            instead of a full-width button below it that took a screen to reach. */}
-        {phone && (
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.9 }}
-            onClick={() => setCreating(true)}
-            aria-label="New appointment"
-            style={{ backgroundImage: "var(--gradient-brand)" }}
-            className="absolute bottom-4 right-4 z-30 flex h-14 w-14 items-center justify-center rounded-full text-primary-foreground shadow-[var(--shadow-glow)]"
-          >
-            <Plus className="h-6 w-6" />
-          </motion.button>
-        )}
-      </motion.section>
+      </motion.div>
 
       <JobPanel job={openJob} onClose={() => setOpenJob(null)} />
       <NewAppointmentDialog
@@ -703,40 +744,333 @@ function CalendarPage() {
 
 /** Content slides the way you moved in time; a change of view just fades. */
 const slide = {
-  enter: (d: number) => ({ opacity: 0, x: d * 40 }),
+  enter: (d: number) => ({ opacity: 0, x: d * 28 }),
   center: { opacity: 1, x: 0 },
-  exit: (d: number) => ({ opacity: 0, x: d * -40 }),
+  exit: (d: number) => ({ opacity: 0, x: d * -28 }),
 };
 
-function RoundButton({
-  label,
-  onClick,
-  active = false,
-  children,
+function offsOf(c: DayContents | undefined): TimeOffEntry[] {
+  if (!c) return [];
+  return [
+    ...c.allDay.flatMap((a) => (a.kind === "off" ? [a.off] : [])),
+    ...c.timed.flatMap((t) => (t.kind === "off" ? [t.off] : [])),
+  ];
+}
+
+/** Square-cornered segmented control, the Billables kind: a white chip slides under the active option. */
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  layoutId,
+  full = false,
 }: {
-  label: string;
-  onClick: () => void;
-  active?: boolean;
-  children: ReactNode;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  layoutId: string;
+  full?: boolean;
 }) {
   return (
-    <motion.button
-      type="button"
-      whileTap={{ scale: 0.9 }}
-      onClick={onClick}
-      aria-label={label}
-      aria-pressed={active || undefined}
-      className={`flex h-10 w-10 items-center justify-center rounded-full transition-opacity hover:opacity-85 sm:h-11 sm:w-11 ${
-        active ? "cal-frost-active" : "cal-frost"
-      }`}
+    <div
+      role="tablist"
+      className={`flex rounded-[8px] bg-[var(--fill-2)] p-[3px] ring-1 ring-inset ring-[var(--line-1)] ${full ? "w-full" : "inline-flex"}`}
     >
-      {children}
-    </motion.button>
+      {options.map((o) => {
+        const on = o.value === value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(o.value)}
+            className={`relative h-[26px] rounded-[6px] px-2.5 text-[12.5px] font-medium transition-colors ${full ? "flex-1" : ""} ${
+              on ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {on && (
+              <motion.span
+                layoutId={layoutId}
+                transition={{ type: "spring", stiffness: 500, damping: 40 }}
+                className="absolute inset-0 rounded-[6px] bg-[var(--card)] shadow-[0_0_0_1px_var(--line-1),0_1px_2px_oklch(0_0_0/0.12)]"
+              />
+            )}
+            <span className="relative">{o.label}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
-/** Tall frosted day capsules, Monday first; the chosen day turns solid white. */
-function Capsules({
+/** Small on/off switch, black when on — the Billables layer toggle. */
+function Switch({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={onChange}
+      className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors ${on ? "bg-[var(--inverse)]" : "bg-[var(--fill-3)]"}`}
+    >
+      <span
+        className={`absolute left-0 top-[2px] h-[14px] w-[14px] rounded-full shadow-sm transition-transform duration-200 ${
+          on ? "translate-x-[16px] bg-[var(--inverse-foreground)]" : "translate-x-[2px] bg-[var(--card)]"
+        }`}
+      />
+    </button>
+  );
+}
+
+function RailLabel({ children }: { children: ReactNode }) {
+  return <p className="mb-2 text-[12px] text-muted-foreground">{children}</p>;
+}
+
+/**
+ * The rail's controls: where (Billables' Mine / Everyone), the layers with
+ * a dot, a count and a switch each, the hours shown, connected calendars,
+ * and blocking the selected day.
+ */
+function RailControls({
+  show,
+  onWhere,
+  onToggle,
+  counts,
+  fit,
+  onFit,
+  googleConnected,
+  availability,
+  date,
+}: {
+  show: Show;
+  onWhere: (w: Where) => void;
+  onToggle: (key: string) => void;
+  counts: Record<string, number>;
+  fit: boolean;
+  onFit: (v: boolean) => void;
+  googleConnected: boolean;
+  availability: ReactNode;
+  date: string;
+}) {
+  const layers = [
+    ...PACKAGE_LAYERS.filter((p) => p.label !== "Other" || counts.Other > 0).map((p) => ({
+      key: p.label,
+      label: p.label === "Other" ? "Other jobs" : `${p.label} jobs`,
+      dot: <span className="h-2 w-2 rounded-full" style={{ background: p.color }} />,
+    })),
+    {
+      key: "google",
+      label: "Google events",
+      dot: <span className="h-2 w-2 rounded-full bg-muted-foreground" />,
+    },
+    { key: "off", label: "Time off", dot: <span className="h-2 w-2 rounded-full bg-[var(--warning)]" /> },
+  ];
+  return (
+    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-1">
+      <div className="space-y-5">
+        <Segmented value={show.where} options={WHERES} onChange={onWhere} layoutId="cal-where" full />
+
+        <div>
+          <RailLabel>Layers</RailLabel>
+          <div className="space-y-2.5">
+            {layers.map((l) => (
+              <div key={l.key} className="flex items-center gap-2.5">
+                {l.dot}
+                <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{l.label}</span>
+                <span className="tnum text-[12px] text-muted-foreground">{counts[l.key] ?? 0}</span>
+                <Switch on={!show.hidden.has(l.key)} onChange={() => onToggle(l.key)} label={`Show ${l.label}`} />
+              </div>
+            ))}
+            <div className="flex items-center gap-2.5 pt-1">
+              <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">Show the full day</span>
+              <Switch on={!fit} onChange={() => onFit(!fit)} label="Show the full day" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-5">
+        <div>
+          <RailLabel>Calendars</RailLabel>
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-white text-[12px] font-bold text-[oklch(0.55_0.2_260)] ring-1 ring-inset ring-black/10">
+              G
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">Google Calendar</span>
+            {googleConnected ? (
+              <span className="text-[12px] text-muted-foreground">Connected</span>
+            ) : (
+              <Link to="/admin/integrations" className="cal-btn h-7 px-2.5 text-[12px] font-medium">
+                Connect
+              </Link>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <RailLabel>Availability · {fmt(date, { month: "short", day: "numeric" })}</RailLabel>
+          {availability}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The small month in the rail, with a dot on every day that has work. */
+function MiniMonth({
+  anchor,
+  view,
+  days,
+  today,
+  contents,
+  onPick,
+  onMonth,
+}: {
+  anchor: string;
+  view: View;
+  days: string[];
+  today: string;
+  contents: Map<string, DayContents>;
+  onPick: (d: string) => void;
+  onMonth: (by: 1 | -1) => void;
+}) {
+  const month = anchor.slice(0, 7);
+  const week = view === "week" ? weekOf(anchor) : null;
+  const rows = Array.from({ length: days.length / 7 }, (_, i) => days.slice(i * 7, i * 7 + 7));
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <p className="text-[13px] font-semibold text-foreground">{fmt(anchor, { month: "long", year: "numeric" })}</p>
+        <div className="flex">
+          <button type="button" onClick={() => onMonth(-1)} aria-label="Previous month" className="cal-icon-btn !h-7 !w-7">
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" onClick={() => onMonth(1)} aria-label="Next month" className="cal-icon-btn !h-7 !w-7">
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 text-center">
+        {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+          <span key={i} className="py-1 text-[11px] text-muted-foreground">
+            {d}
+          </span>
+        ))}
+      </div>
+      {rows.map((row) => (
+        <div
+          key={row[0]}
+          className={`grid grid-cols-7 rounded-[8px] ${week && row[0] === week[0] ? "bg-[var(--fill-2)]" : ""}`}
+        >
+          {row.map((d) => {
+            const c = contents.get(d);
+            const busy = (c?.jobs.length ?? 0) > 0;
+            const selected = (view === "day" || view === "agenda") && d === anchor && d !== today;
+            return (
+              <button
+                key={d}
+                type="button"
+                onClick={() => onPick(d)}
+                className="group flex flex-col items-center pb-1 pt-0.5"
+                aria-label={fmt(d, { weekday: "long", month: "long", day: "numeric" })}
+              >
+                <span
+                  className={`tnum flex h-7 w-7 items-center justify-center rounded-full text-[12px] transition-colors ${
+                    d === today
+                      ? "bg-[var(--inverse)] font-semibold text-[var(--inverse-foreground)]"
+                      : selected
+                        ? "font-semibold text-foreground ring-1 ring-inset ring-[var(--line-3)]"
+                        : d.startsWith(month)
+                          ? "text-foreground group-hover:bg-[var(--fill-2)]"
+                          : "text-muted-foreground/45 group-hover:bg-[var(--fill-2)]"
+                  }`}
+                >
+                  {Number(d.slice(8))}
+                </span>
+                <span className={`mt-px h-1 w-1 rounded-full ${busy ? "bg-foreground/55" : "bg-transparent"}`} />
+              </button>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Blocking time lives on the day itself, because that is where you are when
+ * you realise you need it — and it works without Google.
+ */
+function TimeOffControls({
+  date,
+  schedule,
+  offs,
+  jobs,
+  busy,
+  onBlock,
+  onUnblock,
+}: {
+  date: string;
+  schedule: Hours | undefined;
+  offs: TimeOffEntry[];
+  jobs: number;
+  busy: boolean;
+  onBlock: (d: string) => void;
+  onUnblock: (id: string) => void;
+}) {
+  if (offs.length)
+    return (
+      <div>
+        <ul className="space-y-1.5">
+          {offs.map((t) => (
+            <li key={t.id} className="cal-off-band flex items-center gap-2 rounded-[8px] px-2.5 py-1.5">
+              <Ban className="cal-off-ink h-3.5 w-3.5 shrink-0" />
+              <p className="cal-off-ink min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                {t.allDay ? "Off all day" : `Off ${clock(toMinutes(t.startTime))} – ${clock(toMinutes(t.endTime))}`}
+                {t.reason ? <span className="font-normal opacity-75"> · {t.reason}</span> : null}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onUnblock(t.id)}
+                className="rounded-full p-1 text-muted-foreground hover:bg-[var(--fill-3)] hover:text-foreground disabled:opacity-50"
+                aria-label="Remove time off"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        {jobs > 0 && (
+          <p className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
+            Blocking stops new bookings; jobs already booked stay put.
+          </p>
+        )}
+      </div>
+    );
+  if (!schedule?.open) return <p className="text-[12.5px] text-muted-foreground">Closed — no online bookings.</p>;
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <p className="tnum text-[12.5px] leading-snug text-foreground/85">
+        Booking open {clock(schedule.openHour * 60)} – {clock(schedule.closeHour * 60)}
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => onBlock(date)}
+        className="cal-btn inline-flex h-7 shrink-0 items-center gap-1.5 px-2.5 text-[12px] font-medium disabled:opacity-50"
+      >
+        <Ban className="h-3.5 w-3.5" /> Block day
+      </button>
+    </div>
+  );
+}
+
+/** Phones: the week as a strip of days above the day's grid. */
+function DayStrip({
   days,
   selected,
   today,
@@ -745,483 +1079,127 @@ function Capsules({
   onPick,
 }: {
   days: string[];
-  selected: string | null;
+  selected: string;
   today: string;
   contents: Map<string, DayContents>;
   schedules: Map<string, Hours | undefined>;
   onPick: (d: string) => void;
 }) {
   return (
-    <div className="mt-3 grid grid-cols-7 gap-1.5 sm:mt-4 sm:gap-3">
+    <div className="grid shrink-0 grid-cols-7 border-b border-[var(--line-1)] px-1.5 py-2">
       {days.map((d) => {
         const isSel = d === selected;
-        const day = contents.get(d);
-        const closed = !schedules.get(d)?.open || day?.allDay.some((a) => a.kind === "off");
-        const count = day?.jobs.length ?? 0;
+        const c = contents.get(d);
+        const closed = !schedules.get(d)?.open || c?.allDay.some((a) => a.kind === "off");
         return (
-          <motion.button
-            key={d}
-            type="button"
-            whileTap={{ scale: 0.94 }}
-            onClick={() => onPick(d)}
-            className={`cal-frost relative flex flex-col items-center rounded-full pb-2 pt-2 sm:pb-3.5 sm:pt-3.5 ${
-              closed && !isSel ? "opacity-55" : ""
-            }`}
-          >
-            {isSel && (
-              <motion.span
-                layoutId="cal-capsule"
-                className="cal-frost-active absolute inset-0 rounded-full"
-                transition={{ type: "spring", stiffness: 420, damping: 34 }}
-              />
-            )}
-            <span
-              className={`relative text-[11px] font-medium ${isSel ? "text-[var(--background)]" : "opacity-70"}`}
-            >
+          <button key={d} type="button" onClick={() => onPick(d)} className="flex flex-col items-center gap-1">
+            <span className={`text-[11px] ${closed ? "text-muted-foreground/55" : "text-muted-foreground"}`}>
               {fmt(d, { weekday: "narrow" })}
-              <span className="hidden sm:inline">{fmt(d, { weekday: "short" }).slice(1)}</span>
             </span>
-            <span
-              className={`tnum relative mt-1 text-[17px] font-semibold leading-none sm:text-[19px] ${
-                isSel ? "text-[var(--background)]" : ""
-              } ${d === today && !isSel ? "underline decoration-[var(--st-accent)] decoration-2 underline-offset-4" : ""}`}
-            >
-              {Number(d.slice(8))}
+            <span className="relative flex h-8 w-8 items-center justify-center">
+              {isSel && (
+                <motion.span
+                  layoutId="cal-strip"
+                  className="absolute inset-0 rounded-full bg-[var(--inverse)]"
+                  transition={{ type: "spring", stiffness: 480, damping: 38 }}
+                />
+              )}
+              <span
+                className={`tnum relative text-[14.5px] font-semibold ${
+                  isSel
+                    ? "text-[var(--inverse-foreground)]"
+                    : d === today
+                      ? "text-foreground underline decoration-2 underline-offset-4"
+                      : closed
+                        ? "text-muted-foreground/55"
+                        : "text-foreground"
+                }`}
+              >
+                {Number(d.slice(8))}
+              </span>
             </span>
-            <span className="relative mt-2 flex h-1.5 items-center gap-[3px]">
-              {count > 0 &&
-                (isSel ? (
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--st-accent)]" />
-                ) : (
-                  day!.jobs.slice(0, 3).map((j) => (
-                    <span
-                      key={j.id}
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ background: jobColor(j) }}
-                    />
-                  ))
-                ))}
-            </span>
-          </motion.button>
+            <span className={`h-1 w-1 rounded-full ${c?.jobs.length ? "bg-foreground/55" : "bg-transparent"}`} />
+          </button>
         );
       })}
     </div>
   );
 }
 
-function AllDayRow({ items }: { items: AllDayItem[] }) {
-  if (!items.length) return null;
-  return (
-    <div className="mb-3 flex flex-wrap gap-2">
-      {items.map((it) =>
-        it.kind === "off" ? (
-          <span
-            key={it.id}
-            className="cal-off-band flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold cal-off-ink"
-          >
-            <Ban className="h-3.5 w-3.5" /> {it.off.reason || "Day off"}
-          </span>
-        ) : (
-          <a
-            key={it.id}
-            href={it.event.htmlLink}
-            target="_blank"
-            rel="noreferrer"
-            className="cal-glass-ghost rounded-full px-3 py-1.5 text-[12px] font-medium text-foreground/90"
-          >
-            {it.event.summary} · all day
-          </a>
-        ),
-      )}
-    </div>
-  );
-}
-
-function DayBody({
-  phone,
-  date,
-  day,
-  schedule,
-  hours,
-  now,
-  busy,
-  googleConnected,
-  onJob,
-  onBlock,
-  onUnblock,
-}: {
-  phone: boolean;
-  date: string;
-  day: DayContents;
-  schedule: Hours | undefined;
-  hours: [number, number];
-  now: { date: string; minute: number };
-  busy: boolean;
-  googleConnected: boolean;
-  onJob: (j: Job) => void;
-  onBlock: (d: string) => void;
-  onUnblock: (id: string) => void;
-}) {
-  const jobs = day.jobs;
-  const value = jobs.reduce((s, j) => s + (j.totalPrice ?? 0) - (j.discount ?? 0), 0);
-  const bookedMin = jobs.reduce((s, j) => s + j.durationMinutes, 0);
-  const openMin = schedule?.open ? (schedule.closeHour - schedule.openHour) * 60 : 0;
-  const gaps = freeGaps(day, schedule);
-  const offs = [
-    ...day.allDay.flatMap((a) => (a.kind === "off" ? [a.off] : [])),
-    ...day.timed.flatMap((t) => (t.kind === "off" ? [t.off] : [])),
-  ];
-
-  return (
-    <>
-      {/* Phones: the day's numbers in one line, like a native calendar's
-          header — the full cards are further down, past the timeline. */}
-      {phone && (
-        <p className="tnum mb-3 flex flex-wrap items-center gap-x-2 text-[12.5px] text-muted-foreground">
-          <span>
-            <span className="font-semibold text-foreground">{jobs.length}</span> job{jobs.length === 1 ? "" : "s"}
-          </span>
-          <span aria-hidden>·</span>
-          <span className="font-semibold text-foreground">{money(value)}</span>
-          {openMin > 0 && (
-            <>
-              <span aria-hidden>·</span>
-              <span>
-                {duration(bookedMin)} of {duration(openMin)} booked
-              </span>
-            </>
-          )}
-        </p>
-      )}
-      <AllDayRow items={day.allDay} />
-      {phone ? (
-        <DayColumn
-          hourHeight={60}
-          items={day.timed}
-          hours={hours}
-          schedule={schedule}
-          isToday={date === now.date}
-          nowMinute={now.minute}
-          empty={schedule?.open ? "Nothing booked — the whole day is open" : "Closed"}
-          onJob={onJob}
-        />
-      ) : (
-      <Timeline
-        rows={[
-          {
-            key: date,
-            items: day.timed,
-            schedule,
-            isToday: date === now.date,
-            empty: schedule?.open ? "Nothing booked — the whole day is open" : "Closed",
-          },
-        ]}
-        hours={hours}
-        minHourPx={124}
-        laneHeight={132}
-        nowMinute={now.minute}
-        onJob={onJob}
-      />
-      )}
-
-      {/* Day summary, on the glass. */}
-      <div className="mt-5 grid gap-3 md:grid-cols-3">
-        <div className="cal-glass rounded-3xl p-4">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Day</p>
-          <div className="mt-2 flex items-end gap-5">
-            <div>
-              <p className="tnum text-[26px] font-light leading-none text-foreground">{jobs.length}</p>
-              <p className="mt-1 text-[11.5px] text-muted-foreground">job{jobs.length === 1 ? "" : "s"}</p>
-            </div>
-            <div>
-              <p className="tnum text-[26px] font-light leading-none text-foreground">{money(value)}</p>
-              <p className="mt-1 text-[11.5px] text-muted-foreground">booked</p>
-            </div>
-          </div>
-          {openMin > 0 && (
-            <>
-              <div className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-[var(--fill-3)]">
-                <motion.div
-                  className="h-full rounded-full bg-[var(--st-accent)]"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.min(100, (bookedMin / openMin) * 100)}%` }}
-                  transition={{ duration: 0.7, ease: "easeOut" }}
-                />
-              </div>
-              <p className="tnum mt-1.5 text-[11.5px] text-muted-foreground">
-                {duration(bookedMin)} of {duration(openMin)} booked
-              </p>
-            </>
-          )}
-        </div>
-
-        <div className="cal-glass rounded-3xl p-4">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Free time</p>
-          {gaps.length ? (
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {gaps.map(([a, b]) => (
-                <span
-                  key={a}
-                  className="tnum rounded-full border border-dashed border-[var(--line-3)] px-3 py-1.5 text-[12px] font-medium text-foreground/90"
-                >
-                  {range(a, b)} <span className="text-muted-foreground">· {duration(b - a)}</span>
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 text-[12.5px] text-muted-foreground">
-              {schedule?.open ? "No gaps of an hour or more." : "Closed this day."}
-            </p>
-          )}
-        </div>
-
-        {/*
-          Blocking time lives on the day itself, because this is where you
-          are when you realise you need it — and it works without Google.
-        */}
-        <div className="cal-glass rounded-3xl p-4">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-            Availability
-          </p>
-          {offs.length ? (
-            <ul className="mt-2.5 space-y-2">
-              {offs.map((t) => (
-                <li key={t.id} className="cal-off-band flex items-center gap-2 rounded-2xl px-3 py-2">
-                  <Ban className="h-3.5 w-3.5 shrink-0 cal-off-ink" />
-                  <p className="min-w-0 flex-1 truncate text-[12.5px] font-semibold cal-off-ink">
-                    {t.allDay
-                      ? "Off all day"
-                      : `Off ${clock(toMinutes(t.startTime))} – ${clock(toMinutes(t.endTime))}`}
-                    {t.reason ? <span className="font-normal opacity-70"> · {t.reason}</span> : null}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onUnblock(t.id)}
-                    className="rounded-full p-1 text-muted-foreground hover:bg-[var(--fill-3)] hover:text-foreground disabled:opacity-50"
-                    aria-label="Remove time off"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <>
-              <p className="mt-2 text-[12.5px] text-muted-foreground">
-                {schedule?.open
-                  ? `Open for online booking ${clock(schedule.openHour * 60)} – ${clock(schedule.closeHour * 60)}.`
-                  : "Closed under your weekly hours."}
-              </p>
-              {schedule?.open && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onBlock(date)}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--line-3)] px-3.5 py-1.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-[var(--fill-3)] disabled:opacity-50"
-                >
-                  <Ban className="h-3.5 w-3.5" /> Block this day off
-                </button>
-              )}
-            </>
-          )}
-          {jobs.length > 0 && offs.length > 0 && (
-            <p className="mt-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-              Blocking stops new bookings; jobs already booked stay put.
-            </p>
-          )}
-          {!googleConnected && (
-            <p className="mt-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
-              Connect Google Calendar under Integrations to see other commitments here.
-            </p>
-          )}
-        </div>
-      </div>
-    </>
-  );
-}
-
-/** One row per day, hours across — a dispatch board for the week. */
-function WeekBody({
-  phone,
+/**
+ * The Agenda view (and Week on a phone): day by day, a row per booking — the
+ * day in the left column, the time, a coloured bar, who and what, and how
+ * long — like Billables' Agenda. Free stretches of an hour or more show as
+ * quiet dashed lines between jobs, the Sakani day-panel touch, so the shape
+ * of each day reads at a glance.
+ */
+function Agenda({
   days,
   contents,
-  filter,
-  schedules,
-  axis,
-  now,
-  onJob,
-  onDay,
-}: {
-  phone: boolean;
-  days: string[];
-  contents: Map<string, DayContents>;
-  filter: Filter;
-  schedules: Map<string, Hours | undefined>;
-  axis: (s: (Hours | undefined)[], items: TimedItem[]) => [number, number];
-  now: { date: string; minute: number };
-  onJob: (j: Job) => void;
-  onDay: (d: string) => void;
-}) {
-  const filtered = days.map((d) => ({ d, day: filterDay(contents.get(d), filter) }));
-  const hours = axis(
-    days.map((d) => schedules.get(d)),
-    filtered.flatMap((f) => f.day.timed),
-  );
-  const all = filtered.flatMap((f) => f.day.jobs);
-  const total = all.reduce((s, j) => s + (j.totalPrice ?? 0) - (j.discount ?? 0), 0);
-
-  return (
-    <>
-      <p className="mb-4 text-[13px] text-muted-foreground">
-        <span className="font-semibold text-foreground">{all.length}</span> job{all.length === 1 ? "" : "s"} ·{" "}
-        <span className="tnum font-semibold text-foreground">{money(total)}</span> booked this week
-      </p>
-      {phone ? (
-        <WeekAgenda days={filtered} schedules={schedules} today={now.date} onJob={onJob} onDay={onDay} />
-      ) : (
-      <Timeline
-        rows={filtered.map(({ d, day }) => {
-          const off = day.allDay.find((a) => a.kind === "off");
-          const allDayEvents = day.allDay.filter((a) => a.kind === "event").length;
-          return {
-            key: d,
-            isToday: d === now.date,
-            schedule: off ? { open: false, openHour: 0, closeHour: 0 } : schedules.get(d),
-            items: day.timed,
-            empty: off && off.kind === "off" ? off.off.reason || "Day off" : undefined,
-            label: (
-              <button type="button" onClick={() => onDay(d)} className="text-left">
-                <p
-                  className={`text-[11px] font-medium ${d === now.date ? "text-[var(--st-accent)]" : "text-muted-foreground"}`}
-                >
-                  {fmt(d, { weekday: "short" })}
-                </p>
-                <p className="tnum text-[20px] font-light leading-tight text-foreground">{Number(d.slice(8))}</p>
-                {allDayEvents > 0 && <p className="text-[10px] text-muted-foreground">+{allDayEvents} all-day</p>}
-              </button>
-            ),
-          };
-        })}
-        hours={hours}
-        minHourPx={96}
-        laneHeight={64}
-        labelWidth={60}
-        nowMinute={now.minute}
-        compact
-        onJob={onJob}
-      />
-      )}
-    </>
-  );
-}
-
-/**
- * Week on a phone: a day-by-day list, like Jobber's List view. Seven time
- * columns would be ~45px each on a phone, and a sideways-scrolling board is a
- * desktop pattern, so each day is a heading with its jobs stacked beneath.
- */
-function WeekAgenda({
-  days,
+  show,
   schedules,
   today,
+  showEmpty = false,
   onJob,
   onDay,
 }: {
-  days: { d: string; day: DayContents }[];
+  days: string[];
+  contents: Map<string, DayContents>;
+  show: Show;
   schedules: Map<string, Hours | undefined>;
   today: string;
+  showEmpty?: boolean;
   onJob: (j: Job) => void;
   onDay: (d: string) => void;
 }) {
+  const list = days
+    .map((d) => ({ d, c: filterDay(contents.get(d), show) }))
+    .filter(({ c }) => showEmpty || c.timed.length || c.allDay.length);
+  if (!list.length)
+    return (
+      <div className="flex flex-1 items-center justify-center p-8 text-center text-[13px] text-muted-foreground">
+        Nothing booked from here to the end of the month.
+      </div>
+    );
   return (
-    <div className="space-y-5">
-      {days.map(({ d, day }) => {
-        const off = day.allDay.find((a) => a.kind === "off");
-        const closed = !schedules.get(d)?.open;
+    <div data-cal-scroll className="admin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pb-24 sm:pb-6">
+      {list.map(({ d, c }) => {
+        const sched = schedules.get(d);
+        type Row = { at: number; key: string; node: ReactNode };
+        const rows: Row[] = [
+          ...c.allDay.map((a) => ({ at: -1, key: `${a.kind}-${a.id}`, node: <AgendaRow allDay={a} onJob={onJob} /> })),
+          ...c.timed.map((t) => ({ at: t.start, key: `${t.kind}-${t.id}`, node: <AgendaRow item={t} onJob={onJob} /> })),
+          ...(c.timed.length
+            ? freeGaps(c, sched).map(([a, b]) => ({
+                at: a,
+                key: `gap-${a}`,
+                node: (
+                  <div className="flex items-center gap-3 py-1 pl-[88px] pr-2 text-[11.5px] text-muted-foreground sm:pl-[104px]">
+                    <span className="flex-1 border-t border-dashed border-[var(--line-3)]" />
+                    <span className="tnum shrink-0">
+                      Free {range(a, b)} · {duration(b - a)}
+                    </span>
+                    <span className="w-4 border-t border-dashed border-[var(--line-3)]" />
+                  </div>
+                ),
+              }))
+            : []),
+        ].sort((a, b) => a.at - b.at || (a.key.startsWith("gap") ? 1 : -1));
         return (
-          <section key={d}>
-            <button
-              type="button"
-              onClick={() => onDay(d)}
-              className="cal-press mb-2 flex w-full items-baseline justify-between text-left"
-            >
-              <span className={`text-[14px] font-semibold ${d === today ? "text-primary" : "text-foreground"}`}>
-                {fmt(d, { weekday: "long" })}{" "}
-                <span className="font-normal text-muted-foreground">{fmt(d, { month: "short", day: "numeric" })}</span>
+          <section key={d} className="flex flex-col border-b border-[var(--line-1)] px-3 py-3 sm:flex-row sm:px-5">
+            <button type="button" onClick={() => onDay(d)} className="mb-2 shrink-0 self-start text-left sm:mb-0 sm:w-36 sm:pt-1.5">
+              <span className="block text-[13px] font-medium text-foreground">
+                {d === today ? "Today" : fmt(d, { weekday: "long" })}
               </span>
-              <span className="text-[12px] text-muted-foreground">
-                {day.jobs.length
-                  ? `${day.jobs.length} job${day.jobs.length === 1 ? "" : "s"}`
-                  : off
-                    ? "Off"
-                    : closed
-                      ? "Closed"
-                      : "Open"}
-              </span>
+              <span className="block text-[12px] text-muted-foreground">{fmt(d, { month: "short", day: "numeric" })}</span>
             </button>
-            <AllDayRow items={day.allDay} />
-            {day.timed.length ? (
-              <ul className="space-y-2">
-                {day.timed.map((t) => (
-                  <li key={`${t.kind}-${t.id}`} className="flex gap-3">
-                    <p className="tnum w-12 shrink-0 pt-3 text-right text-[12.5px] font-semibold text-foreground">
-                      {clock(t.start, false)}
-                      <span className="block text-[10.5px] font-normal text-muted-foreground">
-                        {t.start >= 720 ? "PM" : "AM"}
-                      </span>
-                    </p>
-                    {t.kind === "job" ? (
-                      <button
-                        type="button"
-                        onClick={() => onJob(t.job)}
-                        className="cal-glass cal-press relative min-w-0 flex-1 overflow-hidden rounded-2xl py-3 pl-4 pr-3 text-left"
-                        style={{ "--c": jobColor(t.job) } as CSSProperties}
-                      >
-                        <span className="absolute inset-y-2.5 left-0 w-[3px] rounded-r-full bg-[var(--c)]" />
-                        <span className="flex items-start justify-between gap-2">
-                          <span className="truncate text-[15px] font-semibold text-foreground">
-                            {t.job.client?.name ?? "Client"}
-                          </span>
-                          <span className="tnum shrink-0 text-[13px] font-semibold text-foreground/90">
-                            {money((t.job.totalPrice ?? 0) - (t.job.discount ?? 0))}
-                          </span>
-                        </span>
-                        <span className="tnum block truncate text-[12px] text-muted-foreground">
-                          {range(t.start, t.end)} · {t.job.serviceTitle}
-                        </span>
-                        <span className="block truncate text-[12px] text-muted-foreground">
-                          {t.job.location === "mobile" ? t.job.address || "Mobile" : "Drop-off"}
-                        </span>
-                      </button>
-                    ) : t.kind === "event" ? (
-                      <a
-                        href={t.event.htmlLink || undefined}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="cal-glass-ghost cal-press min-w-0 flex-1 rounded-2xl px-4 py-2.5"
-                      >
-                        <span className="block truncate text-[13px] font-medium text-foreground/90">{t.event.summary}</span>
-                        <span className="tnum block text-[11.5px] text-muted-foreground">
-                          {range(t.start, t.end)} · Google
-                        </span>
-                      </a>
-                    ) : (
-                      <div className="cal-off-band min-w-0 flex-1 rounded-2xl px-4 py-2.5">
-                        <span className="cal-off-ink block text-[13px] font-semibold">{t.off.reason || "Time off"}</span>
-                        <span className="tnum block text-[11.5px] text-muted-foreground">{range(t.start, t.end)}</span>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              !day.allDay.length && (
-                <p className="rounded-2xl border border-dashed border-[var(--line-2)] px-4 py-3 text-[12.5px] text-muted-foreground">
-                  {closed ? "Closed" : "Nothing booked"}
-                </p>
-              )
-            )}
+            <div className="min-w-0 flex-1 space-y-0.5">
+              {rows.length ? (
+                rows.map((r) => <div key={r.key}>{r.node}</div>)
+              ) : (
+                <p className="py-1.5 text-[12.5px] text-muted-foreground">{sched?.open ? "Nothing booked" : "Closed"}</p>
+              )}
+            </div>
           </section>
         );
       })}
@@ -1229,133 +1207,223 @@ function WeekAgenda({
   );
 }
 
+function AgendaRow({
+  item,
+  allDay,
+  onJob,
+}: {
+  item?: TimedItem;
+  allDay?: AllDayItem;
+  onJob: (j: Job) => void;
+}) {
+  const t = item;
+  const a = allDay;
+  const time = t ? clock(t.start) : "All day";
+  const color =
+    t?.kind === "job" ? jobColor(t.job) : t?.kind === "off" || a?.kind === "off" ? "var(--warning)" : "var(--muted-foreground)";
+  const title =
+    t?.kind === "job"
+      ? (t.job.client?.name ?? "Client")
+      : t?.kind === "event"
+        ? t.event.summary
+        : a?.kind === "event"
+          ? a.event.summary
+          : (t?.kind === "off" ? t.off.reason : a?.kind === "off" ? a.off.reason : "") || "Time off";
+  const sub =
+    t?.kind === "job"
+      ? `${t.job.serviceTitle} · ${t.job.location === "mobile" ? t.job.address || "Mobile" : "Drop-off"}`
+      : t?.kind === "event" || a?.kind === "event"
+        ? "Google Calendar"
+        : "Not bookable online";
+  const right = t ? duration(t.end - t.start) : "";
+  const body = (
+    <>
+      <span className="tnum w-[76px] shrink-0 pt-px text-[12.5px] text-muted-foreground sm:w-[92px]">{time}</span>
+      <span className="w-[3px] shrink-0 self-stretch rounded-full" style={{ background: color }} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-medium text-foreground">{title}</span>
+        <span className="block truncate text-[12px] text-muted-foreground">{sub}</span>
+      </span>
+      {t?.kind === "job" && (
+        <span className="tnum hidden shrink-0 text-[12.5px] font-medium text-foreground sm:block">{money(net(t.job))}</span>
+      )}
+      <span className="tnum w-12 shrink-0 text-right text-[12px] text-muted-foreground">{right}</span>
+    </>
+  );
+  const cls =
+    "flex w-full items-start gap-3 rounded-[8px] px-2 py-2 text-left transition-colors hover:bg-[var(--fill-1)]";
+  if (t?.kind === "job")
+    return (
+      <button type="button" onClick={() => onJob(t.job)} className={cls}>
+        {body}
+      </button>
+    );
+  const link = t?.kind === "event" ? t.event.htmlLink : a?.kind === "event" ? a.event.htmlLink : null;
+  if (link)
+    return (
+      <a href={link} target="_blank" rel="noreferrer" className={cls}>
+        {body}
+      </a>
+    );
+  return <div className={cls}>{body}</div>;
+}
+
+/**
+ * The month as a wall calendar that fills the board, Billables style: each
+ * day lists its bookings as single lines — a coloured dot, the time, the
+ * client — and "+N more" when they don't fit. Clicking a line opens the job;
+ * clicking the day anywhere else opens that day.
+ */
 function MonthBody({
+  phone,
   anchor,
   days,
   contents,
-  filter,
-  schedules,
+  show,
   today,
   onDay,
+  onJob,
 }: {
+  phone: boolean;
   anchor: string;
   days: string[];
   contents: Map<string, DayContents>;
-  filter: Filter;
-  schedules: Map<string, Hours | undefined>;
+  show: Show;
   today: string;
   onDay: (d: string) => void;
+  onJob: (j: Job) => void;
 }) {
   const month = anchor.slice(0, 7);
-  const jobsInMonth = days
-    .filter((d) => d.startsWith(month))
-    .flatMap((d) => filterDay(contents.get(d), filter).jobs);
-  const total = jobsInMonth.reduce((s, j) => s + (j.totalPrice ?? 0) - (j.discount ?? 0), 0);
-
+  const weeks = days.length / 7;
+  const fits = weeks > 5 ? 3 : 4;
   return (
-    <>
-      <p className="mb-4 text-[13px] text-muted-foreground">
-        <span className="font-semibold text-foreground">{jobsInMonth.length}</span> job
-        {jobsInMonth.length === 1 ? "" : "s"} ·{" "}
-        <span className="tnum font-semibold text-foreground">{money(total)}</span> booked in{" "}
-        {fmt(anchor, { month: "long" })}
-      </p>
-      <div className="mb-2 grid grid-cols-7 gap-1.5 sm:gap-2.5">
-        {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
-          <p key={i} className="text-center text-[11px] font-medium text-muted-foreground">
-            {d}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="grid shrink-0 grid-cols-7 border-b border-[var(--line-1)]">
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => (
+          <p
+            key={d}
+            className={`py-2 text-[12px] text-muted-foreground ${phone ? "text-center" : "px-2.5"} ${i ? "border-l border-[var(--line-1)]" : ""}`}
+          >
+            {phone ? d[0] : d}
           </p>
         ))}
       </div>
-      <div className="grid grid-cols-7 gap-1.5 sm:gap-2.5">
+      <div className="grid min-h-0 flex-1 grid-cols-7" style={{ gridTemplateRows: `repeat(${weeks}, minmax(0, 1fr))` }}>
         {days.map((d, i) => {
-          const day = filterDay(contents.get(d), filter);
+          const c = filterDay(contents.get(d), show);
           const outside = !d.startsWith(month);
-          const off = day.allDay.find((a) => a.kind === "off");
-          const closed = !schedules.get(d)?.open || Boolean(off);
-          const others =
-            day.timed.filter((t) => t.kind === "event").length +
-            day.allDay.filter((a) => a.kind === "event").length;
-          const isToday = d === today;
+          const lines: { key: string; node: ReactNode }[] = [
+            ...c.allDay.map((a) => ({
+              key: `${a.kind}-${a.id}`,
+              node: (
+                <MonthLine
+                  color={a.kind === "off" ? "var(--warning)" : "var(--muted-foreground)"}
+                  title={a.kind === "off" ? a.off.reason || "Day off" : a.event.summary}
+                />
+              ),
+            })),
+            ...c.timed.map((t) => ({
+              key: `${t.kind}-${t.id}`,
+              node:
+                t.kind === "job" ? (
+                  <MonthLine
+                    color={jobColor(t.job)}
+                    time={clock(t.start)}
+                    title={t.job.client?.name ?? "Client"}
+                    onClick={() => onJob(t.job)}
+                  />
+                ) : (
+                  <MonthLine
+                    color={t.kind === "off" ? "var(--warning)" : "var(--muted-foreground)"}
+                    time={clock(t.start)}
+                    title={t.kind === "off" ? t.off.reason || "Time off" : t.event.summary}
+                  />
+                ),
+            })),
+          ];
+          const shown = lines.length > fits ? lines.slice(0, fits - 1) : lines;
           return (
-            <button
+            <div
               key={d}
-              type="button"
-              // Plain buttons: 42 Motion components re-created on every month
-              // switch was the single heaviest render on this page.
-              style={outside ? { opacity: 0.35 } : undefined}
               onClick={() => onDay(d)}
-              className={`cal-press flex min-h-[64px] flex-col rounded-2xl p-1.5 text-left sm:min-h-[118px] sm:rounded-3xl sm:p-2.5 ${
-                closed ? "cal-glass-ghost" : "cal-glass"
-              } ${isToday ? "ring-2 ring-[var(--st-accent)]" : ""}`}
+              className={`relative flex min-h-0 min-w-0 cursor-pointer flex-col overflow-clip p-1 transition-colors hover:bg-[var(--fill-1)] sm:p-1.5 ${
+                i % 7 ? "border-l border-[var(--line-1)]" : ""
+              } ${i >= 7 ? "border-t border-[var(--line-1)]" : ""}`}
             >
-              <span
-                className={`tnum text-[13px] font-semibold sm:text-[15px] ${isToday ? "text-[var(--st-accent)]" : "text-foreground"}`}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDay(d);
+                }}
+                aria-label={fmt(d, { weekday: "long", month: "long", day: "numeric" })}
+                className={`tnum mb-0.5 flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[12px] ${phone ? "self-center" : "self-start"} ${
+                  d === today
+                    ? "bg-[var(--inverse)] font-semibold text-[var(--inverse-foreground)]"
+                    : outside
+                      ? "text-muted-foreground/45"
+                      : "text-foreground"
+                }`}
               >
                 {Number(d.slice(8))}
-              </span>
+              </button>
 
-              {/* Phones: a dot per job. */}
-              <span className="mt-auto flex flex-wrap gap-[3px] sm:hidden">
-                {day.jobs.slice(0, 3).map((j) => (
-                  <span key={j.id} className="h-1.5 w-1.5 rounded-full" style={{ background: jobColor(j) }} />
-                ))}
-                {off && <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />}
-              </span>
-
-              {/* Larger screens: who and when. */}
-              <div className="mt-1.5 hidden min-w-0 space-y-1 sm:block">
-                {day.jobs.slice(0, 3).map((j) => (
-                  <p
-                    key={j.id}
-                    className="flex min-w-0 items-center gap-1.5 truncate rounded-full bg-[var(--fill-2)] px-2 py-[3px] text-[11px] text-foreground/90"
-                    title={`${clock(toMinutes(j.startTime))} ${j.client?.name ?? ""} — ${j.serviceTitle}`}
-                  >
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: jobColor(j) }} />
-                    <span className="tnum text-muted-foreground">{clock(toMinutes(j.startTime), false)}</span>
-                    <span className="truncate">{j.client?.name?.split(" ")[0] ?? ""}</span>
-                  </p>
-                ))}
-                {day.jobs.length > 3 && (
-                  <p className="px-2 text-[10.5px] font-semibold text-muted-foreground">+{day.jobs.length - 3} more</p>
-                )}
-                {off && off.kind === "off" && (
-                  <p className="truncate px-1 text-[10.5px] font-semibold cal-off-ink">
-                    {off.off.reason || "Day off"}
-                  </p>
-                )}
-                {day.jobs.length <= 2 && others > 0 && (
-                  <p className="truncate px-1 text-[10.5px] text-muted-foreground">
-                    {others} other event{others === 1 ? "" : "s"}
-                  </p>
-                )}
-              </div>
-            </button>
+              {phone ? (
+                <span className="mt-auto flex flex-wrap justify-center gap-[3px] pb-0.5">
+                  {c.jobs.slice(0, 3).map((j) => (
+                    <span key={j.id} className="h-1.5 w-1.5 rounded-full" style={{ background: jobColor(j) }} />
+                  ))}
+                </span>
+              ) : (
+                <div className={`min-w-0 ${outside ? "opacity-50" : ""}`}>
+                  {shown.map((l) => (
+                    <div key={l.key}>{l.node}</div>
+                  ))}
+                  {lines.length > shown.length && (
+                    <p className="px-1.5 text-[11px] text-muted-foreground">+{lines.length - shown.length} more</p>
+                  )}
+                </div>
+              )}
+            </div>
           );
         })}
       </div>
-    </>
+    </div>
   );
 }
 
-function Legend({ googleConnected }: { googleConnected: boolean }) {
-  return (
-    <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground">
-      {PACKAGE_LEGEND.map((p) => (
-        <span key={p.label} className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full" style={{ background: p.color }} />
-          {p.label}
-        </span>
-      ))}
-      <span className="inline-flex items-center gap-1.5">
-        <span className="cal-glass-ghost h-2 w-3 rounded" />
-        {googleConnected ? "Google" : "Google not connected"}
-      </span>
-      <span className="inline-flex items-center gap-1.5">
-        <span className="cal-off-band h-2 w-3 rounded" />
-        Time off
-      </span>
-    </div>
+function MonthLine({
+  color,
+  time,
+  title,
+  onClick,
+}: {
+  color: string;
+  time?: string;
+  title: string;
+  onClick?: () => void;
+}) {
+  const body = (
+    <>
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} />
+      {time && <span className="tnum shrink-0 text-muted-foreground">{time}</span>}
+      <span className="truncate font-medium">{title}</span>
+    </>
+  );
+  const cls = "flex w-full min-w-0 items-center gap-1.5 rounded-[4px] px-1.5 py-[2px] text-left text-[11.5px] text-foreground";
+  return onClick ? (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={`${cls} hover:bg-[var(--fill-2)]`}
+    >
+      {body}
+    </button>
+  ) : (
+    <p className={cls}>{body}</p>
   );
 }
 

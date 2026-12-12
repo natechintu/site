@@ -38,8 +38,9 @@
   --font-display: "Space Grotesk", sans-serif;
   --font-sans: "Inter", sans-serif;
   --font-helvetica: "Helvetica Now Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  /* Admin UI face — geometric, tight, good at small sizes. */
-  --font-ui: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* Admin UI face: Inter, as in the BoardUI / Panelo / Billables references
+     the redesign follows — even and very legible at 12-14px. */
+  --font-ui: "Inter", ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
@@ -88,75 +89,89 @@
 
 /* --------------------------------------------------------------------------
    Admin theme. Scoped to .admin-theme so the marketing site is untouched.
-   Deliberately calmer than the storefront: near-neutral slate surfaces, ONE
-   accent instead of the mint+magenta pair, and much less glow — a dashboard
-   is read for minutes at a time, so the chrome has to recede.
+
+   Modelled on BoardUI (the owner's reference, with Panelo and Billables):
+   a white page, GREY TRAYS that group content (#f7f7f7, 16px radius, no
+   border), WHITE CARDS inside a tray for the individual items (10px radius,
+   a hairline shadow), #ebebeb hairlines, tinted status pills, one blue
+   accent for "you are here" and data, and black primary buttons.
+
+   Surfaces:
+     --background  the page (white in light)
+     --panel       trays, the floating sidebar, table headers (#f7f7f7)
+     --card        an item inside a tray, inputs, outline buttons (white)
+
+   Radius: sidebar 24 > tray 16 > card / button / field 10 > chip 6.
    -------------------------------------------------------------------------- */
 .admin-theme {
-  --radius: 0.85rem;
-  --background: oklch(0.185 0.011 258);
-  --foreground: oklch(0.97 0.004 258);
-  --card: oklch(0.235 0.013 258);
-  --popover: oklch(0.235 0.013 258);
-  --primary: oklch(0.7 0.135 245);
-  --primary-foreground: oklch(0.16 0.02 258);
-  --primary-glow: oklch(0.72 0.12 205);
-  --secondary: oklch(0.285 0.014 258);
-  --secondary-foreground: oklch(0.97 0.004 258);
-  --muted: oklch(0.285 0.014 258);
-  --muted-foreground: oklch(0.7 0.012 258);
-  --accent: oklch(0.7 0.135 245);
-  --border: oklch(0.32 0.014 258);
-  --input: oklch(0.285 0.014 258);
-  --ring: oklch(0.7 0.135 245);
+  --radius: 0.625rem;
+  --background: oklch(0.155 0 0);
+  --panel: oklch(0.2 0 0);
+  --foreground: oklch(0.97 0 0);
+  --card: oklch(0.245 0 0);
+  --popover: oklch(0.25 0 0);
+  --primary: oklch(0.68 0.16 258);
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-glow: oklch(0.68 0.16 258);
+  --secondary: oklch(0.27 0 0);
+  --secondary-foreground: oklch(0.97 0 0);
+  --muted: oklch(0.27 0 0);
+  --muted-foreground: oklch(0.68 0 0);
+  --accent: oklch(0.68 0.16 258);
+  --border: oklch(0.3 0 0);
+  --input: oklch(0.27 0 0);
+  --ring: oklch(0.68 0.16 258);
+  --destructive: oklch(0.68 0.19 25);
+
+  /* State colours (text) and their soft pill fills, as tokens so they flip
+     with the theme. Hardcoded `text-emerald-300` etc. are remapped below. */
+  --success: oklch(0.82 0.15 140);
+  --warning: oklch(0.84 0.14 85);
+  --info: oklch(0.78 0.11 240);
+  --success-soft: oklch(0.82 0.15 140 / 0.14);
+  --warning-soft: oklch(0.84 0.14 85 / 0.14);
+  --info-soft: oklch(0.78 0.11 240 / 0.14);
+  --danger-soft: oklch(0.68 0.19 25 / 0.16);
+
+  /* Primary actions: black on light, white on dark. */
+  --inverse: oklch(0.97 0 0);
+  --inverse-foreground: oklch(0.17 0 0);
+
+  /* The accent as BoardUI paints it: a short top-to-bottom blue gradient. */
+  --accent-fill: linear-gradient(oklch(0.66 0.17 258), oklch(0.58 0.2 264));
+  /* Chart fills. Brighter than the state text colours (which darken in light
+     mode for contrast) and the same in both themes, so a series keeps one
+     colour everywhere. */
+  --viz-amber: oklch(0.8 0.15 78);
+  --viz-sky: oklch(0.72 0.13 235);
+  --viz-green: oklch(0.72 0.17 148);
+  --viz-grey: oklch(0.7 0.01 260);
 
   --brand: var(--primary);
   --brand-soft: var(--primary-glow);
-  --brand-deep: oklch(0.16 0.015 258);
-  --gradient-brand: linear-gradient(135deg, oklch(0.68 0.145 250), oklch(0.73 0.12 210));
-  --shadow-glow: 0 6px 24px -8px oklch(0.7 0.135 245 / 0.5);
-  --shadow-glass: 0 12px 36px -18px oklch(0.1 0.02 258 / 0.8);
+  --brand-deep: oklch(0.19 0 0);
+  /* Flat on purpose: chart bars, dots and progress fills paint solid accent. */
+  --gradient-brand: linear-gradient(var(--primary), var(--primary));
+  --shadow-glow: none;
+  --shadow-glass: none;
+  /* Card lift: BoardUI's 1px shadow-card / shadow-xs. */
+  --edge-light: 0 1px 2px oklch(0 0 0 / 0.3);
+  --shadow-card: 0 1px 2px oklch(0 0 0 / 0.35), inset 0 0 0 1px oklch(1 0 0 / 0.05);
 
-  /* ------------------------------------------------------------------
-     Surface ladder. The admin used to hardcode `white/[0.0x]` for every
-     hairline and panel fill, which is invisible on a light background —
-     so light mode was impossible without touching 200 class names.
-     Routing them through variables means one theme swap does the work.
-       line-*  borders and rings, faintest to strongest
-       fill-*  panel fills, faintest to strongest
-     ------------------------------------------------------------------ */
-  --line-1: oklch(1 0 0 / 0.06);
-  --line-2: oklch(1 0 0 / 0.085);
-  --line-3: oklch(1 0 0 / 0.13);
-  --fill-1: oklch(1 0 0 / 0.025);
-  --fill-2: oklch(1 0 0 / 0.05);
+  /* Hairlines and quiet fills, faintest to strongest. */
+  --line-1: oklch(1 0 0 / 0.08);
+  --line-2: oklch(1 0 0 / 0.11);
+  --line-3: oklch(1 0 0 / 0.17);
+  --fill-1: oklch(1 0 0 / 0.03);
+  --fill-2: oklch(1 0 0 / 0.055);
   --fill-3: oklch(1 0 0 / 0.09);
-  --scrim: oklch(0 0 0 / 0.6);
-
-  /* Drifting background washes. Deliberately weak. The softness is baked
-     into a long eased fall-off rather than a CSS blur filter: a 150px blur on
-     a moving layer is re-applied on every frame it drifts, which measured as
-     ~10x the frame cost of everything else in the admin combined. A gradient
-     is drawn once and simply moved. */
-  /* Deliberately weak — these sit under dense
-     tables, so anything stronger fights the text for attention. */
-  --ambient-1: radial-gradient(circle closest-side, oklch(0.55 0.16 258 / 0.16) 0%, color-mix(in srgb, oklch(0.55 0.16 258 / 0.16) 60%, transparent) 38%, color-mix(in srgb, oklch(0.55 0.16 258 / 0.16) 22%, transparent) 66%, transparent 100%);
-  --ambient-2: radial-gradient(circle closest-side, oklch(0.5 0.14 235 / 0.13) 0%, color-mix(in srgb, oklch(0.5 0.14 235 / 0.13) 60%, transparent) 38%, color-mix(in srgb, oklch(0.5 0.14 235 / 0.13) 22%, transparent) 66%, transparent 100%);
-  --ambient-3: radial-gradient(circle closest-side, oklch(0.45 0.13 275 / 0.11) 0%, color-mix(in srgb, oklch(0.45 0.13 275 / 0.11) 60%, transparent) 38%, color-mix(in srgb, oklch(0.45 0.13 275 / 0.11) 22%, transparent) 66%, transparent 100%);
-  /* A cool blue tilt across the whole page, darkest bottom-right. */
-  --ambient-base: linear-gradient(
-    160deg,
-    oklch(0.23 0.026 258) 0%,
-    oklch(0.195 0.018 252) 45%,
-    oklch(0.17 0.014 248) 100%
-  );
+  --scrim: oklch(0 0 0 / 0.55);
 
   background-color: var(--background);
-  /* Flat, quiet ground — no aurora wash behind a data-dense screen. */
   background-image: none;
   color: var(--foreground);
   font-family: var(--font-ui);
-  font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+  font-feature-settings: "cv11", "ss01";
   letter-spacing: -0.006em;
   transition:
     background-color 0.35s ease,
@@ -164,130 +179,106 @@
 }
 
 /* --------------------------------------------------------------------------
-   Light mode. Same layout, same accent, inverted ground. Modelled on the
-   reference dashboard: near-white blue-tinted page, pure-white cards, and
-   borders that are dark-on-light rather than white-on-dark.
+   Light mode — the BoardUI values, taken from its live styles: white page,
+   #f7f7f7 trays, #ebebeb hairlines, #737373 secondary text.
    -------------------------------------------------------------------------- */
 .admin-theme.admin-light,
 :root.admin-light .admin-theme {
-  --background: oklch(0.972 0.008 250);
-  --foreground: oklch(0.26 0.022 258);
+  --background: oklch(1 0 0);
+  --panel: oklch(0.975 0 0);
+  --foreground: oklch(0.16 0 0);
   --card: oklch(1 0 0);
   --popover: oklch(1 0 0);
-  --primary: oklch(0.55 0.19 258);
+  --primary: oklch(0.6 0.2 260);
   --primary-foreground: oklch(0.99 0 0);
-  --primary-glow: oklch(0.65 0.15 240);
-  --secondary: oklch(0.955 0.01 250);
-  --secondary-foreground: oklch(0.3 0.022 258);
-  --muted: oklch(0.955 0.01 250);
-  --muted-foreground: oklch(0.52 0.018 258);
-  --accent: oklch(0.55 0.19 258);
-  --border: oklch(0.9 0.012 250);
-  --input: oklch(0.955 0.01 250);
-  --ring: oklch(0.55 0.19 258);
-  --destructive: oklch(0.55 0.2 22);
+  --primary-glow: oklch(0.6 0.2 260);
+  --secondary: oklch(0.96 0 0);
+  --secondary-foreground: oklch(0.2 0 0);
+  --muted: oklch(0.96 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.6 0.2 260);
+  --border: oklch(0.94 0 0);
+  --input: oklch(0.94 0 0);
+  --ring: oklch(0.6 0.2 260);
+  --destructive: oklch(0.55 0.2 25);
 
-  --brand-deep: oklch(0.95 0.015 250);
-  --gradient-brand: linear-gradient(135deg, oklch(0.56 0.19 258), oklch(0.63 0.15 232));
-  --shadow-glow: 0 6px 22px -10px oklch(0.55 0.19 258 / 0.45);
-  --shadow-glass: 0 10px 30px -20px oklch(0.4 0.04 258 / 0.35);
+  --success: oklch(0.47 0.11 135);
+  --warning: oklch(0.52 0.11 75);
+  --info: oklch(0.5 0.12 245);
+  --success-soft: oklch(0.945 0.13 125);
+  --warning-soft: oklch(0.94 0.09 95);
+  --info-soft: oklch(0.93 0.04 230);
+  --danger-soft: oklch(0.93 0.05 10);
 
-  --line-1: oklch(0.45 0.03 258 / 0.1);
-  --line-2: oklch(0.45 0.03 258 / 0.16);
-  --line-3: oklch(0.45 0.03 258 / 0.24);
-  --fill-1: oklch(0.45 0.03 258 / 0.028);
-  --fill-2: oklch(0.45 0.03 258 / 0.055);
-  --fill-3: oklch(0.45 0.03 258 / 0.095);
-  --scrim: oklch(0.3 0.03 258 / 0.4);
+  --inverse: oklch(0.17 0 0);
+  --inverse-foreground: oklch(0.99 0 0);
+  --accent-fill: linear-gradient(oklch(0.62 0.19 258), oklch(0.53 0.22 266));
+
+  --brand-deep: oklch(0.95 0 0);
+  --edge-light: 0 1px 2px oklch(0 0 0 / 0.05);
+  --shadow-card: 0 1px 1px oklch(0 0 0 / 0.05);
+
+  --line-1: oklch(0.94 0 0);
+  --line-2: oklch(0.91 0 0);
+  --line-3: oklch(0.85 0 0);
+  --fill-1: oklch(0 0 0 / 0.025);
+  --fill-2: oklch(0 0 0 / 0.045);
+  --fill-3: oklch(0 0 0 / 0.075);
+  --scrim: oklch(0.2 0 0 / 0.3);
 }
 
-/* Cards in light mode are solid white with a real shadow — translucency
-   over a light ground just looks muddy. */
-.admin-theme.admin-light .liquid-glass,
-.admin-theme.admin-light .glass-strong,
-:root.admin-light .admin-theme .liquid-glass,
-:root.admin-light .admin-theme .glass-strong {
-  background: oklch(1 0 0);
-  backdrop-filter: none;
-  border: 1px solid var(--line-1);
-  box-shadow: 0 1px 2px oklch(0.4 0.04 258 / 0.05), 0 8px 24px -16px oklch(0.4 0.04 258 / 0.28);
-}
-
-.admin-theme.admin-light .glass,
-:root.admin-light .admin-theme .glass {
-  background: oklch(1 0 0 / 0.86);
-  border: 1px solid var(--line-1);
+/* Trays. Every Section / GlassCard is a grey tray with no border; the items
+   inside it (rows, tiles, inputs) are white --card and carry the lift. */
+.admin-theme .liquid-glass,
+.admin-theme .glass-strong,
+.admin-theme .glass {
+  background: var(--panel);
+  border: 0;
   box-shadow: none;
+  backdrop-filter: none;
 }
 
-/* The sidebar and sticky header read as white panels, not dark washes. */
-.admin-theme.admin-light .admin-panel,
-:root.admin-light .admin-theme .admin-panel {
-  background: oklch(1 0 0 / 0.8);
+/* A white item card inside a tray. */
+.admin-theme .admin-card {
+  background: var(--card);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
 }
 
-.admin-theme.admin-light,
-:root.admin-light .admin-theme {
-  /* Same idea in light mode, an order of magnitude softer — colour reads far
-     more strongly against white than it does against near-black. */
-  --ambient-1: radial-gradient(circle closest-side, oklch(0.62 0.14 258 / 0.1) 0%, color-mix(in srgb, oklch(0.62 0.14 258 / 0.1) 60%, transparent) 38%, color-mix(in srgb, oklch(0.62 0.14 258 / 0.1) 22%, transparent) 66%, transparent 100%);
-  --ambient-2: radial-gradient(circle closest-side, oklch(0.66 0.12 232 / 0.085) 0%, color-mix(in srgb, oklch(0.66 0.12 232 / 0.085) 60%, transparent) 38%, color-mix(in srgb, oklch(0.66 0.12 232 / 0.085) 22%, transparent) 66%, transparent 100%);
-  --ambient-3: radial-gradient(circle closest-side, oklch(0.6 0.12 275 / 0.07) 0%, color-mix(in srgb, oklch(0.6 0.12 275 / 0.07) 60%, transparent) 38%, color-mix(in srgb, oklch(0.6 0.12 275 / 0.07) 22%, transparent) 66%, transparent 100%);
-  --ambient-base: linear-gradient(
-    160deg,
-    oklch(0.985 0.008 250) 0%,
-    oklch(0.965 0.012 248) 55%,
-    oklch(0.945 0.016 245) 100%
-  );
+/* Sidebar, phone header and bottom bar sit on the ground colour. */
+.admin-theme .admin-panel {
+  background: var(--background);
 }
 
-/* Painted on its own layer so the gradient can differ per theme without the
-   element's own background-color fighting it. */
-.admin-theme .admin-ambient-base {
-  background-image: var(--ambient-base);
+/* The wordmark is white artwork; ink it for the light ground. */
+.admin-theme.admin-light .admin-logo,
+:root.admin-light .admin-theme .admin-logo {
+  filter: invert(1);
 }
 
 /*
-  Respect a reduced-motion preference: keep the colour, drop the drift.
-  `animation`/`transition` are cleared here, and Motion's JS-driven transforms
-  are neutralised by pinning the transform.
+  State colours. Pages were written against the dark theme with Tailwind's
+  pale 300 shades, which vanish on white. Rather than touch ~45 call sites,
+  the shades used for state are pointed at the theme's own tokens.
 */
-/*
-  Admin motion that must stay smooth while the main thread is busy (a page
-  mounting, data landing). Transform and opacity keyframes/transitions run on
-  the compositor; the Motion equivalents they replaced ran in JS every frame.
-*/
-@keyframes admin-drift-1 {
-  50% { transform: translate3d(60px, 40px, 0) scale(1.08); }
-}
-@keyframes admin-drift-2 {
-  50% { transform: translate3d(-50px, 60px, 0) scale(1.12); }
-}
-@keyframes admin-drift-3 {
-  50% { transform: translate3d(40px, -40px, 0) scale(1.06); }
-}
-/* Each wash gets its own compositor layer: its huge blur is rasterised once
-   and the drift just moves the finished bitmap, instead of re-blurring a
-   600px circle on every frame. */
-.admin-theme .ambient { will-change: transform; }
-.ambient-drift-1 { animation: admin-drift-1 34s ease-in-out infinite; }
-.ambient-drift-2 { animation: admin-drift-2 42s ease-in-out 3s infinite; }
-.ambient-drift-3 { animation: admin-drift-3 50s ease-in-out 6s infinite; }
+.admin-theme .text-emerald-300,
+.admin-theme .text-emerald-400 { color: var(--success); }
+.admin-theme .text-amber-300,
+.admin-theme .text-amber-400 { color: var(--warning); }
+.admin-theme .text-sky-300,
+.admin-theme .text-sky-400 { color: var(--info); }
+.admin-theme .bg-emerald-400 { background-color: var(--success); }
+.admin-theme .bg-amber-400 { background-color: var(--warning); }
 
 /*
-  On phones the three washes keep their colour but lose the filter. They are
-  already radial gradients fading to transparent, so the 150px+ blur on top
-  added little — and a blur that size over a 600px layer is among the most
-  expensive things a phone GPU can be asked to keep drawing, every frame,
-  underneath everything else.
+  No all-caps labels. Section labels and table headers were set uppercase
+  with wide tracking; in this design they are sentence case at normal
+  spacing, which reads faster in dense tables. Done once here so every page
+  follows, including ones written later.
 */
-@media (max-width: 1023px) {
-  /* And they hold still on phones: a background that is never more than a
-     tint is not worth keeping a battery-powered GPU awake for. */
-  .admin-theme .ambient {
-    filter: none;
-    animation: none;
-  }
+.admin-theme .uppercase {
+  text-transform: none;
+  letter-spacing: -0.003em;
 }
 
 .admin-drawer {
@@ -308,21 +299,55 @@
   pointer-events: auto;
 }
 
+/* Pages arrive with a short settle, not a slide: the sheet stays put and only
+   its contents change, which is what keeps section switches calm. */
 @keyframes admin-page-in {
-  from { opacity: 0; transform: translate3d(0, 10px, 0); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: none; }
 }
+/* fill-mode "backwards", not "both": with "both" the finished animation
+   leaves an identity transform on the wrapper for good, which makes it the
+   containing block for every position: fixed child, so the job screen's
+   pinned action bar sat below the bottom of the screen. */
 .admin-page-in {
-  animation: admin-page-in 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: admin-page-in 0.26s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Scroll areas inside the chrome (the sidebar's page list): a thin bar that
+   only shows while the pointer is over it, instead of a permanent grey one. */
+.admin-theme .admin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.admin-theme .admin-scroll:hover {
+  scrollbar-color: var(--line-3) transparent;
+}
+
+/* The floating sidebar card (BoardUI's values) and its active item. */
+.admin-theme .admin-sidebar {
+  background: var(--panel);
+  box-shadow:
+    0 1px 0 oklch(0 0 0 / 0.02),
+    0 1px 12px oklch(0 0 0 / 0.06),
+    0 0 0 1px var(--line-1);
+}
+.admin-theme.admin-light .admin-sidebar,
+:root.admin-light .admin-theme .admin-sidebar {
+  box-shadow:
+    0 1px 0 oklch(0 0 0 / 0.02),
+    0 1px 12px oklch(0 0 0 / 0.06),
+    0 0 1px oklch(0 0 0 / 0.32),
+    inset 0 0 0 1px oklch(1 0 0);
+}
+.admin-theme .admin-nav-active {
+  background: var(--accent-fill);
+  box-shadow:
+    0 0 0 1px oklch(0.55 0.2 262),
+    inset 0 1px 0 oklch(1 0 0 / 0.25),
+    0 1px 2px oklch(0.4 0.2 262 / 0.3);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .admin-theme .ambient {
-    transform: none !important;
-    animation: none !important;
-    transition: none !important;
-  }
-
   .admin-drawer,
   .admin-drawer-scrim {
     transition-duration: 0.01s;
@@ -338,29 +363,7 @@
 .admin-theme h3,
 .admin-theme h4 {
   font-family: var(--font-ui);
-  letter-spacing: -0.025em;
-}
-
-/* Softer, flatter panels than the storefront's liquid-glass. */
-/*
-  No backdrop-filter on admin panels. The ground behind them is three slow,
-  already heavily blurred colour washes, so frosting them again was nearly
-  invisible — but it was not free: every drifting frame of the background
-  forced every card on screen to re-blur, keeping the GPU busy on a page you
-  were only reading. A slightly more opaque fill gives the same look for the
-  cost of one flat paint.
-*/
-.admin-theme .liquid-glass,
-.admin-theme .glass-strong {
-  background: oklch(0.235 0.013 258 / 0.8);
-  border: 1px solid oklch(1 0 0 / 0.07);
-  box-shadow: var(--shadow-glass);
-}
-
-.admin-theme .glass {
-  background: oklch(0.235 0.013 258 / 0.7);
-  border: 1px solid oklch(1 0 0 / 0.06);
-  box-shadow: none;
+  letter-spacing: -0.028em;
 }
 
 /*
@@ -1132,8 +1135,10 @@ body:has(.site) {
    other admin page instead of carrying a palette of its own.
    --------------------------------------------------------------------------- */
 .cal-stage {
-  --st-top: color-mix(in srgb, var(--primary) 20%, var(--card));
-  --st-head-end: color-mix(in srgb, var(--primary) 7%, var(--card));
+  /* Neutral, like the rest of the admin: the head is a shade lifted from
+     the card rather than tinted with the accent. */
+  --st-top: color-mix(in srgb, var(--foreground) 5%, var(--card));
+  --st-head-end: var(--card);
   --st-body-mid: var(--card);
   --st-body-end: color-mix(in srgb, var(--card) 70%, var(--background));
   --st-ink: var(--foreground);
@@ -1145,15 +1150,15 @@ body:has(.site) {
   --st-accent: var(--primary);
   position: relative;
   overflow: clip;
-  border-radius: 2rem;
-  border: 1px solid var(--line-2);
+  border-radius: 18px;
+  border: 1px solid var(--line-1);
   background: var(--st-body-end);
   box-shadow: var(--shadow-glass);
 }
 .admin-theme.admin-light .cal-stage,
 :root.admin-light .admin-theme .cal-stage {
-  --st-top: color-mix(in srgb, var(--primary) 13%, white);
-  --st-head-end: color-mix(in srgb, var(--primary) 4%, white);
+  --st-top: oklch(0.975 0 0);
+  --st-head-end: white;
   --st-body-mid: white;
   --st-body-end: color-mix(in srgb, white 70%, var(--background));
   --st-glass: oklch(1 0 0 / 0.7);
@@ -1172,7 +1177,8 @@ body:has(.site) {
   inset: -25% -10% auto auto;
   width: 55%;
   height: 45%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--primary) 30%, transparent), transparent);
+  /* The teal glow that used to sit here is gone with the tinted theme. */
+  display: none;
   pointer-events: none;
 }
 
@@ -1239,6 +1245,89 @@ body:has(.site) {
 .cal-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--line-3) transparent;
+}
+
+/* ---------------------------------------------------------------------------
+   Calendar board (2026-12 redesign): one white/raised card holding the time
+   grid or month, with flat tinted event blocks — package colour mixed into
+   the card at ~16% plus a solid 3px left accent, the Google / Billables
+   look. Google events are a neutral fill with a dashed edge; time off keeps
+   the amber hatching.
+   --------------------------------------------------------------------------- */
+.cal-board {
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--line-1), var(--edge-light), 0 1px 2px oklch(0 0 0 / 0.08);
+}
+.cal-ev {
+  background: color-mix(in oklch, var(--c) 16%, var(--card));
+  box-shadow: inset 3px 0 0 var(--c), inset 0 0 0 1px color-mix(in srgb, var(--c) 22%, transparent);
+  transition: background-color 0.15s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.cal-ev:hover {
+  background: color-mix(in oklch, var(--c) 24%, var(--card));
+}
+.cal-ev:active {
+  transform: scale(0.985);
+}
+.cal-gev {
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--fill-1) 5px 10px);
+  transition: background-color 0.15s ease;
+}
+.cal-gev:hover {
+  background-color: var(--fill-3);
+}
+.cal-off-chip {
+  background: color-mix(in oklch, oklch(0.78 0.14 75) 16%, var(--card));
+  box-shadow: inset 0 0 0 1px oklch(0.78 0.14 75 / 0.4);
+  color: oklch(0.84 0.12 80);
+}
+.admin-theme.admin-light .cal-off-chip,
+:root.admin-light .admin-theme .cal-off-chip {
+  color: oklch(0.5 0.13 60);
+}
+
+/* Billables-style calendar controls and marks. */
+@layer components {
+.cal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--line-2), var(--edge-light);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cal-btn:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--line-3), var(--edge-light);
+}
+.cal-icon-btn {
+  display: inline-flex;
+  height: 2rem;
+  width: 2rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.cal-icon-btn:hover {
+  background: var(--fill-2);
+  color: var(--foreground);
+}
+}
+/* All-day chips: tinted with a 2px left edge in the item's colour. */
+.cal-chip {
+  background: color-mix(in oklch, var(--c) 16%, var(--card));
+  box-shadow: inset 2px 0 0 var(--c);
+}
+/* Closed hours and closed days: a flat, slightly darker wash. */
+.cal-shade {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
 }
 
 /* Calendar press feedback and first-paint fade — CSS, so they cost nothing

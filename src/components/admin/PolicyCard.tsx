@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
-import { AnimatePresence } from "motion/react";
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { AlertTriangle, MessageSquareQuote } from "lucide-react";
 
 import { getPolicy, savePolicy } from "@/lib/api/admin.functions";
 import { describePolicy, depositFor } from "@/lib/policy";
+import { SaveStatus, SectionLoading, UnitInput } from "@/components/admin/ScheduleCard";
 import {
   Button,
   ErrorNote,
   Field,
-  GlassCard,
-  Spinner,
-  SuccessNote,
+  Section,
+  Select,
+  SettingsRow,
   Toggle,
-  inputCls,
 } from "@/components/admin/ui";
 
 type Policy = Awaited<ReturnType<typeof getPolicy>>;
@@ -36,8 +36,13 @@ export function PolicyCard() {
       .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load the policy."));
   }, []);
 
-  if (!p && !error) return <Spinner label="Loading policy…" />;
-  if (!p) return <ErrorNote>{error}</ErrorNote>;
+  if (!p && !error) return <SectionLoading title="Deposits & cancellation" label="Loading policy…" />;
+  if (!p)
+    return (
+      <Section title="Deposits & cancellation">
+        <ErrorNote>{error}</ErrorNote>
+      </Section>
+    );
 
   const set = <K extends keyof Policy>(k: K, v: Policy[K]) => setP({ ...p, [k]: v });
 
@@ -72,167 +77,171 @@ export function PolicyCard() {
   const deposit = depositFor(p, sample);
 
   return (
-    <GlassCard index={6} className="p-6 lg:col-span-2">
-      <div className="flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-2)]">
-          <ShieldCheck className="h-5 w-5 text-primary" />
-        </span>
-        <div>
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">
-            Deposits &amp; cancellation
-          </p>
-          <p className="mt-0.5 max-w-xl text-[12.5px] leading-relaxed text-muted-foreground">
-            What you take up front, and what happens when someone cancels late.
-          </p>
-        </div>
-      </div>
-
+    <Section
+      title="Deposits & cancellation"
+      description="What you take up front, and what happens when someone cancels late."
+      footer={
+        <>
+          <SaveStatus ok={ok} error={error} idle="Changes apply to new bookings." />
+          <Button variant="primary" loading={busy} onClick={save}>
+            Save policy
+          </Button>
+        </>
+      }
+    >
       {!p.stripeReady && (
-        <div className="mt-5 flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] px-4 py-3">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <p className="text-[12.5px] leading-relaxed text-amber-100/90">
+        <div className="mb-3 flex items-start gap-2.5 rounded-[12px] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] px-4 py-3 ring-1 ring-inset ring-[color-mix(in_srgb,var(--warning)_26%,transparent)]">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+          <p className="text-[12.5px] leading-relaxed text-foreground">
             Stripe isn't connected, so deposits and fees can't be switched on yet — there'd be no
             way to take the money. Connect it under Integrations first.
           </p>
         </div>
       )}
 
-      <AnimatePresence>
-        {error && <ErrorNote>{error}</ErrorNote>}
-        {ok && <SuccessNote>{ok}</SuccessNote>}
-      </AnimatePresence>
-
       {/* ------------------------- deposits -------------------------- */}
-      <div className="mt-6 border-t border-[var(--line-2)] pt-5">
+      <SettingsRow
+        label="Deposit"
+        description="The customer gets a payment link on the confirmation screen and in their email. The balance is still due on the day."
+      >
         <Toggle
           checked={p.depositEnabled}
           onChange={(v: boolean) => set("depositEnabled", v)}
           disabled={!p.stripeReady}
           label="Take a deposit at booking"
-          hint="The customer gets a payment link on the confirmation screen and in their email. The balance is still due on the day."
         />
 
-        {p.depositEnabled && (
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Deposit type">
-              <select
-                className={inputCls}
-                value={p.depositType}
-                onChange={(e) => set("depositType", e.target.value as "percent" | "fixed")}
-              >
-                <option value="percent">Percentage of the total</option>
-                <option value="fixed">Fixed amount</option>
-              </select>
-            </Field>
-            <Field
-              label={p.depositType === "percent" ? "Deposit (%)" : "Deposit ($)"}
-              hint={`A $${sample} job would take ${deposit === 0 ? "nothing" : `$${deposit}`} up front.`}
+        <AnimatePresence initial={false}>
+          {p.depositEnabled && (
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: 0.12 } }}
+              transition={{ duration: 0.2 }}
+              className="mt-4 grid gap-3 sm:grid-cols-2"
             >
-              <input
-                className={inputCls}
-                type="number"
-                min={0}
-                max={p.depositType === "percent" ? 100 : undefined}
-                value={p.depositValue}
-                onChange={(e) => set("depositValue", Number(e.target.value))}
-              />
-            </Field>
-          </div>
-        )}
-      </div>
+              <Field label="Deposit type">
+                <Select
+                  value={p.depositType}
+                  onChange={(e) => set("depositType", e.target.value as "percent" | "fixed")}
+                >
+                  <option value="percent">Percentage of the total</option>
+                  <option value="fixed">Fixed amount</option>
+                </Select>
+              </Field>
+              <Field
+                label="Deposit"
+                hint={`A $${sample} job would take ${deposit === 0 ? "nothing" : `$${deposit}`} up front.`}
+              >
+                <UnitInput
+                  className="max-w-none"
+                  unit={p.depositType === "percent" ? "%" : undefined}
+                  prefix={p.depositType === "percent" ? undefined : "$"}
+                  min={0}
+                  max={p.depositType === "percent" ? 100 : undefined}
+                  value={p.depositValue}
+                  onChange={(e) => set("depositValue", Number(e.target.value))}
+                />
+              </Field>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </SettingsRow>
 
       {/* ---------------------- self-service ------------------------- */}
-      <div className="mt-6 border-t border-[var(--line-2)] pt-5">
+      <SettingsRow
+        label="Self-service changes"
+        description="Each confirmation carries a private link to their booking. Switch this off and the link only shows the details."
+      >
         <Toggle
           checked={p.selfServiceEnabled}
           onChange={(v: boolean) => set("selfServiceEnabled", v)}
           label="Let customers change or cancel their own booking"
-          hint="Each confirmation carries a private link to their booking. Switch this off and the link only shows the details."
         />
+      </SettingsRow>
 
-        {p.selfServiceEnabled && (
-          <>
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <Field
-                label="Free cancellation up to (hours before)"
-                hint="Cancel earlier than this and there's nothing to pay."
+      {p.selfServiceEnabled && (
+        <>
+          <SettingsRow
+            label="Free cancellation"
+            description="Up to this many hours before. Cancel earlier than this and there's nothing to pay."
+          >
+            <UnitInput
+              unit="hours"
+              aria-label="Free cancellation up to this many hours before"
+              min={0}
+              value={p.cancelFreeHours}
+              onChange={(e) => set("cancelFreeHours", Number(e.target.value))}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="Rescheduling"
+            description="They can move a booking up to this many hours before. 0 = they can move it right up to the appointment."
+          >
+            <UnitInput
+              unit="hours"
+              aria-label="Can move a booking up to this many hours before"
+              min={0}
+              value={p.rescheduleMinHours}
+              onChange={(e) => set("rescheduleMinHours", Number(e.target.value))}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="Late cancellation fee"
+            description="Charged when someone cancels inside the free window. 0 = no fee, cancelling is always free."
+          >
+            <div className="flex flex-wrap gap-2">
+              <Select
+                aria-label="Late cancellation fee type"
+                className="min-w-0 flex-1 basis-52"
+                value={p.cancelFeeType}
+                disabled={!p.stripeReady}
+                onChange={(e) => set("cancelFeeType", e.target.value as "percent" | "fixed")}
               >
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={p.cancelFreeHours}
-                  onChange={(e) => set("cancelFreeHours", Number(e.target.value))}
-                />
-              </Field>
-              <Field
-                label="Can move a booking up to (hours before)"
-                hint="0 = they can move it right up to the appointment."
-              >
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={p.rescheduleMinHours}
-                  onChange={(e) => set("rescheduleMinHours", Number(e.target.value))}
-                />
-              </Field>
-              <Field label="Late cancellation fee">
-                <select
-                  className={inputCls}
-                  value={p.cancelFeeType}
-                  disabled={!p.stripeReady}
-                  onChange={(e) => set("cancelFeeType", e.target.value as "percent" | "fixed")}
-                >
-                  <option value="percent">Percentage of the total</option>
-                  <option value="fixed">Fixed amount</option>
-                </select>
-              </Field>
-              <Field
-                label={p.cancelFeeType === "percent" ? "Fee (%)" : "Fee ($)"}
-                hint="0 = no fee, cancelling is always free."
-              >
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  max={p.cancelFeeType === "percent" ? 100 : undefined}
-                  value={p.cancelFeeValue}
-                  disabled={!p.stripeReady}
-                  onChange={(e) => set("cancelFeeValue", Number(e.target.value))}
-                />
-              </Field>
-              <Field
-                label="No online cancelling inside (hours)"
-                hint="They have to call instead. 0 = they can always cancel online. Must be shorter than the free window."
-              >
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={p.cancelLockHours}
-                  onChange={(e) => set("cancelLockHours", Number(e.target.value))}
-                />
-              </Field>
+                <option value="percent">Percentage of the total</option>
+                <option value="fixed">Fixed amount</option>
+              </Select>
+              <UnitInput
+                className="max-w-[140px]"
+                aria-label={p.cancelFeeType === "percent" ? "Fee (%)" : "Fee ($)"}
+                unit={p.cancelFeeType === "percent" ? "%" : undefined}
+                prefix={p.cancelFeeType === "percent" ? undefined : "$"}
+                min={0}
+                max={p.cancelFeeType === "percent" ? 100 : undefined}
+                value={p.cancelFeeValue}
+                disabled={!p.stripeReady}
+                onChange={(e) => set("cancelFeeValue", Number(e.target.value))}
+              />
             </div>
+          </SettingsRow>
 
-            <div className="mt-5 rounded-xl bg-[var(--fill-1)] px-4 py-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Customers will see
-              </p>
-              <p className="mt-1.5 text-[13px] leading-relaxed text-foreground">
+          <SettingsRow
+            label="No online cancelling inside"
+            description="They have to call instead. 0 = they can always cancel online. Must be shorter than the free window."
+          >
+            <UnitInput
+              unit="hours"
+              aria-label="No online cancelling inside this many hours"
+              min={0}
+              value={p.cancelLockHours}
+              onChange={(e) => set("cancelLockHours", Number(e.target.value))}
+            />
+          </SettingsRow>
+
+          {/* What the customer will actually read, built from the values above. */}
+          <div className="mt-4 flex items-start gap-3 rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] px-4 py-3.5">
+            <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0">
+              <p className="text-[12px] font-medium text-muted-foreground">Customers will see</p>
+              <p className="mt-1 text-[13px] leading-relaxed text-foreground">
                 {describePolicy(p) || "No cancellation policy."}
               </p>
             </div>
-          </>
-        )}
-      </div>
-
-      <div className="mt-6">
-        <Button loading={busy} onClick={save}>
-          Save policy
-        </Button>
-      </div>
-    </GlassCard>
+          </div>
+        </>
+      )}
+    </Section>
   );
 }

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
 import { Camera, Loader2, Trash2 } from "lucide-react";
 
 import { clearProfilePicture, getAvatars, setProfilePicture } from "@/lib/api/content.functions";
+import { Button } from "./ui";
 
 /**
  * Profile picture control. Falls back to initials when there's no photo,
@@ -94,70 +94,77 @@ export function AvatarPicker({
   };
 
   return (
-    <div className="flex items-center gap-3">
-      <motion.button
+    <div className="flex items-center gap-4">
+      {/* The circle itself is the main target. No hover lift: a press scale
+          answers the tap, and the camera overlay says what a click does. */}
+      <button
         type="button"
-        whileHover={{ scale: 1.04 }}
-        whileTap={{ scale: 0.97 }}
         onClick={() => input.current?.click()}
         aria-label={url ? "Change profile picture" : "Add a profile picture"}
-        className="group relative shrink-0 overflow-hidden rounded-full ring-1 ring-inset ring-[var(--line-2)]"
+        className={`group relative shrink-0 overflow-hidden rounded-full shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-2)] transition-transform duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+          url || color ? "" : "bg-[var(--fill-3)]"
+        }`}
         style={{
           width: size,
           height: size,
-          ...(url ? {} : color ? { backgroundColor: color } : { backgroundImage: "var(--gradient-brand)" }),
+          ...(url ? {} : color ? { backgroundColor: color } : {}),
         }}
       >
         {url ? (
           <img src={url} alt="" className="h-full w-full object-cover" />
         ) : (
           <span
-            className="flex h-full w-full items-center justify-center font-bold text-primary-foreground"
+            className={`flex h-full w-full items-center justify-center font-semibold tracking-[-0.02em] ${
+              color ? "text-primary-foreground" : "text-foreground"
+            }`}
             style={{ fontSize: size / 2.6 }}
           >
             {initials}
           </span>
         )}
-        <span className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
-          {busy ? (
-            <Loader2 className="h-4 w-4 animate-spin text-white" />
-          ) : (
-            <Camera className="h-4 w-4 text-white" />
-          )}
+        {/* Overlay painted from the ground colour so it reads on both themes:
+            a dark veil with a light icon on dark, a pale one with a dark icon
+            on light. Always shown while uploading. */}
+        <span
+          className={`absolute inset-0 flex items-center justify-center bg-[color-mix(in_srgb,var(--background)_62%,transparent)] text-foreground transition-opacity ${
+            busy ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+          }`}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
         </span>
-      </motion.button>
+      </button>
 
       <div className="min-w-0">
-        <button
-          type="button"
-          onClick={() => input.current?.click()}
-          className="block text-[12.5px] font-semibold text-primary hover:underline"
-        >
-          {url ? "Change photo" : "Add a photo"}
-        </button>
-        {url && (
-          <button
-            type="button"
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await clearProfilePicture({ data: { kind, id } });
-                await onChange();
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="mt-0.5 flex items-center gap-1 text-[11.5px] text-muted-foreground transition hover:text-destructive"
-          >
-            <Trash2 className="h-3 w-3" /> Remove
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="sm" onClick={() => input.current?.click()}>
+            <Camera className="h-3.5 w-3.5" />
+            {url ? "Change photo" : "Add a photo"}
+          </Button>
+          {url && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await clearProfilePicture({ data: { kind, id } });
+                  await onChange();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="hover:text-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Remove
+            </Button>
+          )}
+        </div>
         {!url && (
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-1.5 text-[11.5px] text-muted-foreground">
             Falls back to initials. JPEG, PNG or WebP.
           </p>
         )}
-        {error && <p className="mt-1 text-[11px] font-semibold text-destructive">{error}</p>}
+        {error && <p className="mt-1.5 text-[11.5px] font-medium text-destructive">{error}</p>}
       </div>
 
       <input

@@ -1,24 +1,25 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { AnimatePresence } from "motion/react";
-import { Building2, Clock, KeyRound, ShieldCheck } from "lucide-react";
+import { motion } from "motion/react";
+import { Bell, Building2, Clock, Receipt, UserRound, Users } from "lucide-react";
 
 import { getAdminSettings, saveSettings } from "@/lib/api/admin.functions";
 import { TeamCard } from "@/components/admin/TeamCard";
-import { ScheduleCard } from "@/components/admin/ScheduleCard";
+import { SaveStatus, ScheduleCard, UnitInput } from "@/components/admin/ScheduleCard";
 import { AvailabilityRangesCard } from "@/components/admin/AvailabilityRangesCard";
 import { PolicyCard } from "@/components/admin/PolicyCard";
 import { PushCard } from "@/components/admin/PushCard";
 import { changePassword, getMe, updateProfile } from "@/lib/api/auth.functions";
 import { AvatarPicker } from "@/components/admin/AvatarPicker";
+import { TabBar } from "@/components/admin/TabBar";
 import {
   Button,
   ErrorNote,
-  Field,
-  GlassCard,
   PageHeader,
+  Section,
+  Select,
+  SettingsRow,
   Spinner,
-  SuccessNote,
   inputCls,
 } from "@/components/admin/ui";
 
@@ -63,11 +64,28 @@ type Settings = Awaited<ReturnType<typeof getAdminSettings>>["settings"];
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+/**
+ * Settings is split into sub-sections because it holds a dozen unrelated
+ * cards. On large screens they're a sticky list on the left; below that, a
+ * pill strip that scrolls sideways rather than wrapping onto three lines.
+ */
+type TabId = "business" | "hours" | "policies" | "notifications" | "team" | "account";
+
+const TABS: { value: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { value: "business", label: "Business", icon: Building2 },
+  { value: "hours", label: "Hours & booking", icon: Clock },
+  { value: "policies", label: "Policies", icon: Receipt },
+  { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "team", label: "Team", icon: Users },
+  { value: "account", label: "Account", icon: UserRound },
+];
+
 function SettingsPage() {
   const [s, setS] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<TabId>("business");
 
   useEffect(() => {
     getAdminSettings()
@@ -87,7 +105,7 @@ function SettingsPage() {
     try {
       const res = await saveSettings({ data: s });
       setS(res.settings);
-      flash("Settings saved. Availability now uses these hours.");
+      flash("Business details saved.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save.");
     } finally {
@@ -105,113 +123,196 @@ function SettingsPage() {
       <PageHeader
         title="Settings"
         subtitle="Business details and the rules that govern what customers can book."
-        actions={
-          <Button variant="primary" loading={busy} onClick={save}>
-            Save changes
-          </Button>
-        }
       />
 
-      <AnimatePresence>
-        {error && <ErrorNote>{error}</ErrorNote>}
-        {ok && <SuccessNote>{ok}</SuccessNote>}
-      </AnimatePresence>
-
-      <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        <GlassCard index={0} className="p-6">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="h-4 w-4 text-primary" />
-            <p className="text-[15px] font-semibold tracking-tight text-foreground">Business</p>
+      <div className="lg:grid lg:grid-cols-[208px_minmax(0,1fr)] lg:items-start lg:gap-8">
+        {/* Phones and tablets: the sub-sections as a scrollable pill strip.
+            `w-max` stops the TabBar wrapping; the strip scrolls instead, and
+            bleeds to the screen edge so it doesn't look clipped. */}
+        <div className="-mx-4 mb-5 overflow-x-auto px-4 [scrollbar-width:none] sm:-mx-8 sm:px-8 lg:hidden">
+          <div className="isolate w-max">
+            <TabBar tabs={TABS} value={tab} onChange={setTab} layoutId="settings-tabs-strip" />
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Shown on the booking confirmation and used as the reply-to.
-          </p>
+        </div>
 
-          <div className="mt-5 space-y-4">
-            <Field label="Business name">
-              <input
-                className={inputCls}
-                value={s.businessName}
-                maxLength={80}
-                onChange={(e) => set("businessName", e.target.value)}
-              />
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Contact email">
+        {/* Large screens: a sticky list beside the content. */}
+        <nav aria-label="Settings sections" className="sticky top-8 hidden lg:block">
+          <SettingsNav value={tab} onChange={setTab} />
+        </nav>
+
+        {/* Every panel stays mounted and only the active one is shown. Cards
+            hold unsaved edits in their own state, so unmounting on a tab
+            switch would silently throw away a half-edited schedule. */}
+        <div className="min-w-0">
+          <Panel active={tab === "business"}>
+            <Section
+              title="Business details"
+              description="Shown on the booking confirmation and used as the reply-to."
+              footer={
+                <>
+                  <SaveStatus ok={ok} error={error} />
+                  <Button variant="primary" loading={busy} onClick={save}>
+                    Save changes
+                  </Button>
+                </>
+              }
+            >
+              <SettingsRow label="Business name" description="How the shop is named to customers.">
                 <input
                   className={inputCls}
+                  aria-label="Business name"
+                  value={s.businessName}
+                  maxLength={80}
+                  onChange={(e) => set("businessName", e.target.value)}
+                />
+              </SettingsRow>
+              <SettingsRow label="Contact email" description="Customers' replies come here.">
+                <input
+                  className={inputCls}
+                  aria-label="Contact email"
                   type="email"
                   value={s.contactEmail}
                   onChange={(e) => set("contactEmail", e.target.value)}
                 />
-              </Field>
-              <Field label="Contact phone">
+              </SettingsRow>
+              <SettingsRow label="Contact phone">
                 <input
                   className={inputCls}
+                  aria-label="Contact phone"
                   value={s.contactPhone}
                   onChange={(e) => set("contactPhone", e.target.value)}
                 />
-              </Field>
-            </div>
-            <Field label="Service area">
-              <input
-                className={inputCls}
-                value={s.serviceArea}
-                maxLength={120}
-                onChange={(e) => set("serviceArea", e.target.value)}
-              />
-            </Field>
-            <Field
-              label="Time zone"
-              hint="Every booking time, calendar event and reminder is in this zone. Toronto and New York are both Eastern — same clock."
-            >
-              <select
-                className={inputCls}
-                value={s.timezone}
-                onChange={(e) => set("timezone", e.target.value)}
+              </SettingsRow>
+              <SettingsRow label="Service area">
+                <input
+                  className={inputCls}
+                  aria-label="Service area"
+                  value={s.serviceArea}
+                  maxLength={120}
+                  onChange={(e) => set("serviceArea", e.target.value)}
+                />
+              </SettingsRow>
+              <SettingsRow
+                label="Time zone"
+                description="Every booking time, calendar event and reminder is in this zone. Toronto and New York are both Eastern — same clock."
               >
-                {TIMEZONES.map((tz) => (
-                  <option key={tz.id} value={tz.id}>
-                    {tz.label}
-                  </option>
-                ))}
-                {/* Whatever is stored wins, even if it isn't in the list —
-                    never silently switch someone's zone by rendering a select
-                    that can't represent their current value. */}
-                {!TIMEZONES.some((t) => t.id === s.timezone) && (
-                  <option value={s.timezone}>{s.timezone}</option>
-                )}
-              </select>
-              <p className="mt-1.5 text-[11.5px] text-muted-foreground">
-                Right now that reads{" "}
-                <span className="font-semibold text-foreground">
-                  {formatNow(s.timezone)}
-                </span>
-                .
-              </p>
-            </Field>
-            <Field label="Mobile travel fee ($)" hint="Added when a customer picks mobile service.">
-              <input
-                className={inputCls}
-                type="number"
-                min={0}
-                value={s.travelFee}
-                onChange={(e) => set("travelFee", Number(e.target.value))}
-              />
-            </Field>
-          </div>
-        </GlassCard>
+                <Select
+                  aria-label="Time zone"
+                  value={s.timezone}
+                  onChange={(e) => set("timezone", e.target.value)}
+                >
+                  {TIMEZONES.map((tz) => (
+                    <option key={tz.id} value={tz.id}>
+                      {tz.label}
+                    </option>
+                  ))}
+                  {/* Whatever is stored wins, even if it isn't in the list —
+                      never silently switch someone's zone by rendering a select
+                      that can't represent their current value. */}
+                  {!TIMEZONES.some((t) => t.id === s.timezone) && (
+                    <option value={s.timezone}>{s.timezone}</option>
+                  )}
+                </Select>
+                <p className="mt-2 text-[12px] text-muted-foreground">
+                  Right now that reads{" "}
+                  <span className="tnum font-medium text-foreground">{formatNow(s.timezone)}</span>.
+                </p>
+              </SettingsRow>
+              <SettingsRow
+                label="Mobile travel fee"
+                description="Added when a customer picks mobile service."
+              >
+                <UnitInput
+                  prefix="$"
+                  aria-label="Mobile travel fee in dollars"
+                  min={0}
+                  value={s.travelFee}
+                  onChange={(e) => set("travelFee", Number(e.target.value))}
+                />
+              </SettingsRow>
+            </Section>
+          </Panel>
 
-        <PushCard />
-        <ScheduleCard />
-        <AvailabilityRangesCard />
+          <Panel active={tab === "hours"}>
+            <ScheduleCard />
+            <AvailabilityRangesCard />
+          </Panel>
 
-        <PolicyCard />
-        <AccountCard />
-        <SecurityCard />
-        <TeamCard />
+          <Panel active={tab === "policies"}>
+            <PolicyCard />
+          </Panel>
+
+          <Panel active={tab === "notifications"}>
+            <PushCard />
+          </Panel>
+
+          <Panel active={tab === "team"}>
+            <TeamCard />
+          </Panel>
+
+          <Panel active={tab === "account"}>
+            <AccountCard />
+            <SecurityCard />
+          </Panel>
+        </div>
       </div>
     </>
+  );
+}
+
+/** The large-screen version of the sub-section switcher: a vertical list
+ *  whose highlight slides between items, like the TabBar pill does. */
+function SettingsNav({ value, onChange }: { value: TabId; onChange: (next: TabId) => void }) {
+  return (
+    <ul className="isolate space-y-0.5" role="tablist" aria-orientation="vertical">
+      {TABS.map((t) => {
+        const active = t.value === value;
+        const Icon = t.icon;
+        return (
+          <li key={t.value}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(t.value)}
+              className={`relative flex h-9 w-full items-center gap-2.5 rounded-full px-3.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
+                active ? "text-foreground" : "text-muted-foreground hover:bg-[var(--fill-1)] hover:text-foreground"
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId="settings-tabs-list"
+                  transition={{ type: "spring", stiffness: 480, damping: 38 }}
+                  className="absolute inset-0 -z-10 rounded-full bg-[var(--card)] shadow-[0_0_0_1px_var(--line-1),var(--edge-light),0_1px_2px_oklch(0_0_0/0.12)]"
+                />
+              )}
+              <Icon className={`h-4 w-4 shrink-0 ${active ? "text-primary" : ""}`} />
+              {t.label}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * One sub-section. Hidden (not unmounted) when inactive; fades up when it
+ * becomes the active one, which is the only motion here — a response to the
+ * tab being picked.
+ */
+function Panel({ active, children }: { active: boolean; children: React.ReactNode }) {
+  return (
+    <motion.div
+      role="tabpanel"
+      hidden={!active}
+      initial={false}
+      animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 6 }}
+      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      className="space-y-4"
+    >
+      {children}
+    </motion.div>
   );
 }
 
@@ -249,44 +350,50 @@ function AccountCard() {
   };
 
   return (
-    <GlassCard index={2} className="p-6">
-      <div className="flex items-center gap-2.5">
-        <ShieldCheck className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">Your account</p>
-      </div>
-
-      <div className="mt-5 space-y-4">
-        {me && (
-          <div className="rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3.5 py-3">
-            <AvatarPicker
-              kind="user"
-              id={me.id}
-              name={name}
-              photoId={me.avatarPhotoId}
-              onChange={loadMe}
-            />
-          </div>
-        )}
-        <Field label="Name">
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label="Email" hint="This is your sign-in address.">
-          <input
-            className={inputCls}
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
+    <Section
+      title="Your profile"
+      description="How you appear in the admin, and the address you sign in with."
+      footer={
+        <>
+          <SaveStatus
+            ok={msg?.ok ? msg.text : null}
+            error={msg && !msg.ok ? msg.text : null}
           />
-        </Field>
-        <AnimatePresence>
-          {msg &&
-            (msg.ok ? <SuccessNote>{msg.text}</SuccessNote> : <ErrorNote>{msg.text}</ErrorNote>)}
-        </AnimatePresence>
-        <Button variant="primary" loading={busy} onClick={save}>
-          Update profile
-        </Button>
-      </div>
-    </GlassCard>
+          <Button variant="primary" loading={busy} onClick={save}>
+            Update profile
+          </Button>
+        </>
+      }
+    >
+      {me && (
+        <SettingsRow label="Photo">
+          <AvatarPicker
+            kind="user"
+            id={me.id}
+            name={name}
+            photoId={me.avatarPhotoId}
+            onChange={loadMe}
+          />
+        </SettingsRow>
+      )}
+      <SettingsRow label="Name">
+        <input
+          className={inputCls}
+          aria-label="Name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </SettingsRow>
+      <SettingsRow label="Email" description="This is your sign-in address.">
+        <input
+          className={inputCls}
+          aria-label="Email"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+      </SettingsRow>
+    </Section>
   );
 }
 
@@ -318,56 +425,51 @@ function SecurityCard() {
   };
 
   return (
-    <GlassCard index={3} className="p-6">
-      <div className="flex items-center gap-2.5">
-        <KeyRound className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">Password</p>
-      </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Changing this signs out every other device immediately.
-      </p>
-
-      <div className="mt-5 space-y-4">
-        <Field label="Current password">
-          <input
-            className={inputCls}
-            type="password"
-            autoComplete="current-password"
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
+    <Section
+      title="Password"
+      description="Changing this signs out every other device immediately."
+      footer={
+        <>
+          <SaveStatus
+            ok={msg?.ok ? msg.text : null}
+            error={msg && !msg.ok ? msg.text : null}
           />
-        </Field>
-        <Field label="New password" hint="At least 10 characters, with a number.">
-          <input
-            className={inputCls}
-            type="password"
-            autoComplete="new-password"
-            value={next}
-            onChange={(e) => setNext(e.target.value)}
-          />
-        </Field>
-        <Field label="Confirm new password">
-          <input
-            className={inputCls}
-            type="password"
-            autoComplete="new-password"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-          />
-        </Field>
-        <AnimatePresence>
-          {msg &&
-            (msg.ok ? <SuccessNote>{msg.text}</SuccessNote> : <ErrorNote>{msg.text}</ErrorNote>)}
-        </AnimatePresence>
-        <Button
-          variant="primary"
-          loading={busy}
-          disabled={!current || !next}
-          onClick={save}
-        >
-          Change password
-        </Button>
-      </div>
-    </GlassCard>
+          <Button variant="primary" loading={busy} disabled={!current || !next} onClick={save}>
+            Change password
+          </Button>
+        </>
+      }
+    >
+      <SettingsRow label="Current password">
+        <input
+          className={inputCls}
+          aria-label="Current password"
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+        />
+      </SettingsRow>
+      <SettingsRow label="New password" description="At least 10 characters, with a number.">
+        <input
+          className={inputCls}
+          aria-label="New password"
+          type="password"
+          autoComplete="new-password"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+        />
+      </SettingsRow>
+      <SettingsRow label="Confirm new password">
+        <input
+          className={inputCls}
+          aria-label="Confirm new password"
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+        />
+      </SettingsRow>
+    </Section>
   );
 }

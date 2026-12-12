@@ -1,11 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { Banknote, Receipt, Search, Wallet } from "lucide-react";
+import { Banknote, ChevronRight, Mail, Phone, Receipt, Wallet } from "lucide-react";
 
 import { listOrders, recordPayment } from "@/lib/api/admin.functions";
+import { TabBar } from "@/components/admin/TabBar";
 import {
   Avatar,
+  Badge,
   Button,
   DetailField,
   DetailGroup,
@@ -13,14 +15,19 @@ import {
   EmptyState,
   ErrorNote,
   Field,
-  ListRow,
   PageHeader,
+  SearchInput,
+  Section,
   Spinner,
   StatTile,
   StatusPill,
+  Th,
+  Td,
+  Toolbar,
   inputCls,
   money,
   prettyDate,
+  type Tone,
 } from "@/components/admin/ui";
 
 export const Route = createFileRoute("/admin/orders")({
@@ -31,22 +38,27 @@ type Data = Awaited<ReturnType<typeof listOrders>>;
 type Order = Data["orders"][number];
 type PayStatus = "unpaid" | "partial" | "paid" | "refunded";
 
-const payStyles: Record<PayStatus, string> = {
-  paid: "bg-emerald-400/12 text-emerald-300 ring-emerald-400/25",
-  partial: "bg-amber-400/12 text-amber-300 ring-amber-400/25",
-  unpaid: "bg-[var(--fill-2)] text-muted-foreground ring-[var(--line-2)]",
-  refunded: "bg-destructive/12 text-destructive ring-destructive/25",
+// Payment state as a dot colour on a neutral chip: a column of these reads as
+// a calm list, with the one that needs attention (partial) standing out.
+const payTone: Record<PayStatus, Tone> = {
+  paid: "success",
+  partial: "warning",
+  unpaid: "neutral",
+  refunded: "danger",
+};
+
+const PAY_LABEL: Record<PayStatus, string> = {
+  paid: "Paid",
+  partial: "Partial",
+  unpaid: "Unpaid",
+  refunded: "Refunded",
 };
 
 function PayPill({ status }: { status: PayStatus }) {
-  return (
-    <span
-      className={`inline-flex items-center rounded-md px-2 py-1 text-[11px] font-semibold capitalize ring-1 ring-inset ${payStyles[status]}`}
-    >
-      {status}
-    </span>
-  );
+  return <Badge tone={payTone[status] ?? "neutral"}>{PAY_LABEL[status] ?? status}</Badge>;
 }
+
+const FILTERS = ["all", "unpaid", "partial", "paid", "refunded"] as const;
 
 function Orders() {
   const [data, setData] = useState<Data | null>(null);
@@ -79,6 +91,18 @@ function Orders() {
     });
   }, [data, query, filter]);
 
+  // Tab counts. Display only: the same status test the filter above uses.
+  const counts = useMemo(() => {
+    const all = data?.orders ?? [];
+    return {
+      all: all.length,
+      unpaid: all.filter((o) => o.paymentStatus === "unpaid").length,
+      partial: all.filter((o) => o.paymentStatus === "partial").length,
+      paid: all.filter((o) => o.paymentStatus === "paid").length,
+      refunded: all.filter((o) => o.paymentStatus === "refunded").length,
+    };
+  }, [data]);
+
   const open = data?.orders.find((o) => o.id === openId) ?? null;
 
   if (!data && !error) return <Spinner label="Loading orders…" />;
@@ -91,7 +115,9 @@ function Orders() {
         subtitle="Every booking as an itemised order. Record what you were paid, and add tips here."
       />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      {/* Three figures, so the third spans the row on phones rather than
+          leaving a hole beside it. */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 [&>*:last-child]:col-span-2 sm:[&>*:last-child]:col-span-1">
         <StatTile
           index={0}
           label="Collected"
@@ -107,87 +133,171 @@ function Orders() {
           hint="still owed"
           icon={Receipt}
         />
-        <StatTile
-          index={2}
-          label="Tips"
-          value={money(data!.totals.tips)}
-          hint="on top of job totals"
-          icon={Banknote}
-        />
-      </div>
-
-      <div className="my-5 flex flex-wrap items-center gap-3">
-        <div className="flex flex-wrap gap-0.5 rounded-xl bg-[var(--fill-2)] p-1 ring-1 ring-inset ring-[var(--line-1)]">
-          {(["all", "unpaid", "partial", "paid", "refunded"] as const).map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setFilter(f)}
-              className={`rounded-lg px-3 py-1.5 text-[12px] font-semibold capitalize transition-colors ${
-                filter === f
-                  ? "bg-[var(--fill-3)] text-foreground ring-1 ring-inset ring-[var(--line-2)]"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-        <div className="relative ml-auto w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input
-            className={`${inputCls} pl-9`}
-            placeholder="Search ref or customer…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+        <div className="col-span-2 sm:col-span-1">
+          <StatTile
+            index={2}
+            label="Tips"
+            value={money(data!.totals.tips)}
+            hint="on top of job totals"
+            icon={Banknote}
           />
         </div>
       </div>
 
+      <Toolbar className="mt-4">
+        <div className="max-w-full overflow-x-auto">
+          <TabBar
+            layoutId="orders-filter"
+            size="sm"
+            value={filter}
+            onChange={setFilter}
+            tabs={FILTERS.map((f) => ({
+              value: f,
+              label: f === "all" ? "All" : PAY_LABEL[f],
+              count: counts[f],
+            }))}
+          />
+        </div>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder="Search ref or customer…"
+          className="w-full sm:ml-auto sm:w-64"
+        />
+      </Toolbar>
+
       {filtered.length === 0 ? (
         <EmptyState
           icon={Receipt}
-          title="No orders"
-          body="Orders appear here as soon as bookings come in."
+          title={data!.orders.length === 0 ? "No orders" : "No orders match"}
+          body={
+            data!.orders.length === 0
+              ? "Orders appear here as soon as bookings come in."
+              : "Try another tab, or clear the search."
+          }
         />
       ) : (
-        <div className="space-y-2">
-          <AnimatePresence initial={false}>
-            {filtered.map((o, i) => (
-              <ListRow
-                key={o.id}
-                index={i}
-                muted={o.status === "cancelled"}
-                onClick={() => setOpenId(o.id)}
-              >
-                <Avatar name={o.client?.name ?? "?"} />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="truncate text-[14px] font-semibold text-foreground">
-                      {o.client?.name ?? "—"}
-                    </span>
-                    <span className="rounded-md bg-[var(--fill-2)] px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      {o.reference}
-                    </span>
-                    <PayPill status={o.paymentStatus as PayStatus} />
-                  </div>
-                  <p className="mt-1 text-[12px] text-muted-foreground">
-                    {prettyDate(o.date)} · {o.serviceTitle}
-                    {o.tip > 0 && <span className="text-emerald-300"> · tip {money(o.tip)}</span>}
-                  </p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <p className="tnum text-[15px] font-bold text-foreground">
-                    {money(o.grandTotal)}
-                  </p>
-                  {o.balance > 0 && o.status !== "cancelled" && (
-                    <p className="tnum text-[11px] text-amber-300">{money(o.balance)} due</p>
-                  )}
-                </div>
-              </ListRow>
-            ))}
-          </AnimatePresence>
-        </div>
+        <Section flush>
+          {/* Desktop and tablet: a dense table. Each row opens the order. */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[760px] border-collapse">
+              <thead>
+                <tr>
+                  <Th>Customer</Th>
+                  <Th>Order</Th>
+                  <Th>Date</Th>
+                  <Th>Service</Th>
+                  <Th>Payment</Th>
+                  <Th className="text-right">Total</Th>
+                  <Th className="text-right">Balance</Th>
+                  <Th className="w-8">
+                    <span className="sr-only">Open</span>
+                  </Th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((o) => {
+                  const cancelled = o.status === "cancelled";
+                  return (
+                    <tr
+                      key={o.id}
+                      tabIndex={0}
+                      onClick={() => setOpenId(o.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setOpenId(o.id);
+                        }
+                      }}
+                      className={`group cursor-pointer border-b border-[var(--line-1)] last:border-0 hover:bg-[var(--fill-1)] focus-visible:bg-[var(--fill-1)] focus-visible:outline-none ${
+                        cancelled ? "text-muted-foreground" : ""
+                      }`}
+                    >
+                      <Td className="py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className={`[&>span]:h-8 [&>span]:w-8 [&>span]:text-[11px] ${cancelled ? "opacity-55" : ""}`}>
+                            <Avatar name={o.client?.name ?? "?"} />
+                          </span>
+                          <span className={`truncate font-medium ${cancelled ? "" : "text-foreground"}`}>
+                            {o.client?.name ?? "—"}
+                          </span>
+                        </div>
+                      </Td>
+                      <Td className="py-2.5">
+                        <span className="font-mono text-[11.5px] text-muted-foreground">{o.reference}</span>
+                      </Td>
+                      <Td className="tnum whitespace-nowrap py-2.5 text-muted-foreground">{prettyDate(o.date)}</Td>
+                      <Td className="max-w-[200px] truncate py-2.5 text-muted-foreground">{o.serviceTitle}</Td>
+                      <Td className="py-2.5">
+                        <div className="flex items-center gap-1.5">
+                          <PayPill status={o.paymentStatus as PayStatus} />
+                          {cancelled && <span className="text-[11.5px] text-muted-foreground">Cancelled</span>}
+                        </div>
+                      </Td>
+                      <Td className="tnum whitespace-nowrap py-2.5 text-right">
+                        <span className={`font-semibold ${cancelled ? "line-through decoration-[var(--line-3)]" : "text-foreground"}`}>
+                          {money(o.grandTotal)}
+                        </span>
+                        {o.tip > 0 && (
+                          <span className="block text-[11px] text-muted-foreground">incl. {money(o.tip)} tip</span>
+                        )}
+                      </Td>
+                      <Td className="tnum whitespace-nowrap py-2.5 text-right">
+                        {o.balance > 0 && !cancelled ? (
+                          <span className="font-medium text-[var(--warning)]">{money(o.balance)}</span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </Td>
+                      <Td className="py-2.5 pl-0 pr-3">
+                        <ChevronRight className="h-4 w-4 text-muted-foreground/60 transition-colors group-hover:text-foreground" />
+                      </Td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Phones: a scannable row per order that opens the same panel. */}
+          <ul className="md:hidden">
+            {filtered.map((o) => {
+              const cancelled = o.status === "cancelled";
+              return (
+                <li key={o.id} className="border-b border-[var(--line-1)] last:border-0">
+                  <button
+                    type="button"
+                    onClick={() => setOpenId(o.id)}
+                    className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--fill-1)] focus-visible:bg-[var(--fill-1)] focus-visible:outline-none ${
+                      cancelled ? "opacity-55" : ""
+                    }`}
+                  >
+                    <Avatar name={o.client?.name ?? "?"} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-medium text-foreground">{o.client?.name ?? "—"}</p>
+                      <p className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
+                        {prettyDate(o.date)} · {o.serviceTitle}
+                      </p>
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <PayPill status={o.paymentStatus as PayStatus} />
+                        <span className="font-mono text-[10.5px] text-muted-foreground">{o.reference}</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="tnum text-[14px] font-semibold text-foreground">{money(o.grandTotal)}</p>
+                      {o.balance > 0 && !cancelled && (
+                        <p className="tnum text-[11px] text-[var(--warning)]">{money(o.balance)} due</p>
+                      )}
+                      {o.tip > 0 && (
+                        <p className="tnum text-[11px] text-muted-foreground">tip {money(o.tip)}</p>
+                      )}
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
       )}
 
       <OrderPanel order={open} onClose={() => setOpenId(null)} onSaved={load} />
@@ -248,6 +358,8 @@ function OrderPanel({
     }
   };
 
+  const balance = newTotal - paid;
+
   return (
     <DetailPanel
       open={!!order}
@@ -267,12 +379,42 @@ function OrderPanel({
     >
       {order && (
         <>
+          {/* Summary: the figure you came for, and where it stands. Updates
+              live as the payment fields below change. */}
+          <div className="mb-6 rounded-[14px] bg-[var(--card)] p-4 shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-1)]">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[12px] text-muted-foreground">Order total</p>
+                <p className="tnum mt-1 text-[28px] font-semibold leading-none tracking-[-0.035em] text-foreground">
+                  {money(newTotal)}
+                </p>
+              </div>
+              <PayPill status={status} />
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--line-1)] pt-3 text-[12px]">
+              <div>
+                <p className="text-muted-foreground">Received</p>
+                <p className="tnum mt-0.5 text-[14px] font-medium text-foreground">{money(paid)}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Balance</p>
+                <p
+                  className={`tnum mt-0.5 text-[14px] font-medium ${
+                    balance > 0 && status !== "refunded" ? "text-[var(--warning)]" : "text-foreground"
+                  }`}
+                >
+                  {money(Math.max(0, balance))}
+                </p>
+              </div>
+            </div>
+          </div>
+
           <DetailGroup title="Line items">
-            <div className="space-y-1.5 pt-1">
+            <div className="mt-1.5 overflow-hidden rounded-[12px] ring-1 ring-inset ring-[var(--line-1)]">
               {order.lines.map((l, i) => (
                 <div
                   key={i}
-                  className="flex items-start justify-between gap-3 rounded-lg bg-[var(--fill-1)] px-3 py-2.5"
+                  className="flex items-start justify-between gap-3 border-b border-[var(--line-1)] px-3.5 py-2.5 last:border-0"
                 >
                   <div className="min-w-0">
                     <p className="text-[13px] font-medium text-foreground">{l.label}</p>
@@ -281,91 +423,85 @@ function OrderPanel({
                     )}
                   </div>
                   <span
-                    className={`tnum shrink-0 text-[13px] font-semibold ${
-                      l.amount < 0 ? "text-emerald-300" : "text-foreground"
+                    className={`tnum shrink-0 text-[13px] font-medium ${
+                      l.amount < 0 ? "text-[var(--success)]" : "text-foreground"
                     }`}
                   >
                     {l.amount === 0 ? "—" : money(l.amount)}
                   </span>
                 </div>
               ))}
-            </div>
-
-            <div className="mt-3 flex items-baseline justify-between border-t border-[var(--line-2)] pt-3">
-              <span className="text-[13px] font-semibold text-muted-foreground">Order total</span>
-              <span className="tnum text-2xl font-bold text-primary">{money(newTotal)}</span>
+              <div className="flex items-baseline justify-between bg-[var(--fill-1)] px-3.5 py-2.5">
+                <span className="text-[13px] font-semibold text-foreground">Order total</span>
+                <span className="tnum text-[15px] font-semibold text-primary">{money(newTotal)}</span>
+              </div>
             </div>
           </DetailGroup>
 
           <DetailGroup title="Payment">
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <Field label="Tip ($)" hint="Adds to revenue.">
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={tip}
-                  onChange={(e) => setTip(Math.max(0, Number(e.target.value)))}
-                />
-              </Field>
-              <Field label="Discount ($)">
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={discount}
-                  onChange={(e) => setDiscount(Math.max(0, Number(e.target.value)))}
-                />
-              </Field>
-              <Field label="Amount received ($)">
-                <input
-                  className={inputCls}
-                  type="number"
-                  min={0}
-                  value={paid}
-                  onChange={(e) => setPaid(Math.max(0, Number(e.target.value)))}
-                />
-              </Field>
-              <Field label="Method">
-                <input
-                  className={inputCls}
-                  value={method}
-                  placeholder="Cash, e-transfer…"
-                  onChange={(e) => setMethod(e.target.value)}
-                />
-              </Field>
-            </div>
+            <div className="mt-1.5 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Tip ($)" hint="Adds to revenue.">
+                  <input
+                    className={`${inputCls} tnum`}
+                    type="number"
+                    min={0}
+                    value={tip}
+                    onChange={(e) => setTip(Math.max(0, Number(e.target.value)))}
+                  />
+                </Field>
+                <Field label="Discount ($)">
+                  <input
+                    className={`${inputCls} tnum`}
+                    type="number"
+                    min={0}
+                    value={discount}
+                    onChange={(e) => setDiscount(Math.max(0, Number(e.target.value)))}
+                  />
+                </Field>
+                <Field label="Amount received ($)">
+                  <input
+                    className={`${inputCls} tnum`}
+                    type="number"
+                    min={0}
+                    value={paid}
+                    onChange={(e) => setPaid(Math.max(0, Number(e.target.value)))}
+                  />
+                </Field>
+                <Field label="Method">
+                  <input
+                    className={inputCls}
+                    value={method}
+                    placeholder="Cash, e-transfer…"
+                    onChange={(e) => setMethod(e.target.value)}
+                  />
+                </Field>
+              </div>
 
-            <div className="mt-3">
-              <Field label="Payment status">
-                <div className="flex flex-wrap gap-1.5">
-                  {(["unpaid", "partial", "paid", "refunded"] as PayStatus[]).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => {
-                        setStatus(s);
-                        // Marking paid should fill the amount for you.
-                        if (s === "paid") setPaid(newTotal);
-                      }}
-                      className={`rounded-lg px-3 py-2 text-[12px] font-semibold capitalize ring-1 ring-inset transition ${
-                        status === s
-                          ? payStyles[s]
-                          : "bg-[var(--fill-1)] text-muted-foreground ring-[var(--line-2)] hover:bg-[var(--fill-3)]"
-                      }`}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </Field>
-            </div>
+              <div>
+                <p className="mb-1.5 text-[12.5px] font-medium text-foreground/85">Payment status</p>
+                <TabBar
+                  layoutId="order-pay-status"
+                  size="sm"
+                  value={status}
+                  onChange={(s) => {
+                    setStatus(s);
+                    // Marking paid should fill the amount for you.
+                    if (s === "paid") setPaid(newTotal);
+                  }}
+                  tabs={(["unpaid", "partial", "paid", "refunded"] as PayStatus[]).map((s) => ({
+                    value: s,
+                    label: PAY_LABEL[s],
+                  }))}
+                />
+              </div>
 
-            {newTotal - paid > 0 && status !== "refunded" && (
-              <p className="tnum mt-3 text-[12px] text-amber-300">
-                Balance outstanding: {money(newTotal - paid)}
-              </p>
-            )}
+              {newTotal - paid > 0 && status !== "refunded" && (
+                <Badge variant="soft" tone="warning" className="tnum">
+                  Balance outstanding: {money(newTotal - paid)}
+                </Badge>
+              )}
+            </div>
           </DetailGroup>
 
           <DetailGroup title="Booking">
@@ -374,8 +510,16 @@ function OrderPanel({
               <StatusPill status={order.status} />
             </DetailField>
             <DetailField label="Customer">
-              {order.client?.email}
-              <span className="block text-muted-foreground">{order.client?.phone}</span>
+              <span className="flex items-center gap-1.5">
+                <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{order.client?.email}</span>
+              </span>
+              {order.client?.phone && (
+                <span className="mt-0.5 flex items-center gap-1.5 text-muted-foreground">
+                  <Phone className="h-3.5 w-3.5 shrink-0" />
+                  {order.client?.phone}
+                </span>
+              )}
             </DetailField>
           </DetailGroup>
 

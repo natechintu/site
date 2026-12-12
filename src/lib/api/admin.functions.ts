@@ -117,6 +117,64 @@ export const getDashboard = createServerFn({ method: "GET" })
     byService.set(b.serviceId, entry);
   }
 
+  // ---- Extra figures for the dashboard (2026-12 rebuild) ----
+
+  // The next seven days, with how full each one is. "Open" comes from the
+  // regular weekly hours only — availability ranges and Google busy blocks
+  // aren't applied, so treat the bar as a rough fill gauge, not slot maths.
+  const dayAfter = (iso: string, n: number) => {
+    const d = new Date(`${iso}T12:00:00`);
+    d.setDate(d.getDate() + n);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const week = Array.from({ length: 7 }, (_, i) => {
+    const date = dayAfter(today, i);
+    const hours = settings.weeklySchedule[new Date(`${date}T12:00:00`).getDay()];
+    const jobs = active
+      .filter((b) => b.date === date)
+      .sort((x, y) => x.startTime.localeCompare(y.startTime));
+    return {
+      date,
+      open: Boolean(hours?.open),
+      openMinutes: hours?.open ? Math.max(0, (hours.closeHour - hours.openHour) * 60) : 0,
+      bookedMinutes: jobs.reduce((sum, b) => sum + (b.durationMinutes ?? 0), 0),
+      value: jobs.reduce((sum, b) => sum + earned(b), 0),
+      jobs: jobs.map((b) => ({ id: b.id, serviceId: b.serviceId, serviceTitle: b.serviceTitle })),
+    };
+  });
+
+  const completedThisMonth = completedBookings.filter((b) => b.date.startsWith(thisMonth));
+  const completedLastMonth = completedBookings.filter((b) => b.date.startsWith(prevMonthKey));
+
+  // Finished but not (fully) paid: money you're owed.
+  const unpaid = completedBookings.filter(
+    (b) => b.paymentStatus === "unpaid" || b.paymentStatus === "partial",
+  );
+  const unpaidAmount = unpaid.reduce(
+    (sum, b) => sum + Math.max(0, earned(b) - (b.amountPaid ?? 0)),
+    0,
+  );
+
+  // Recent finished jobs with no before/after photos — the portfolio and any
+  // damage dispute both depend on them.
+  const monthAgo = dayAfter(today, -30);
+  const noPhotos = completedBookings.filter(
+    (b) => b.date >= monthAgo && b.date <= today && !(b.photoIds && b.photoIds.length),
+  );
+
+  // Mix over the last 90 days of finished work.
+  const quarterAgo = dayAfter(today, -90);
+  const recent = completedBookings.filter((b) => b.date >= quarterAgo && b.date <= today);
+  const share = (n: number) => (recent.length ? Math.round((n / recent.length) * 100) : null);
+
+  // Repeat customers: of everyone who has booked, how many came back.
+  const visits = new Map<string, number>();
+  for (const b of active) visits.set(b.clientId, (visits.get(b.clientId) ?? 0) + 1);
+  const booked = [...visits.values()];
+  const repeatRate = booked.length
+    ? Math.round((booked.filter((n) => n > 1).length / booked.length) * 100)
+    : null;
+
   return {
     stats: {
       todayCount: active.filter((b) => b.date === today && b.status === "confirmed").length,
@@ -143,6 +201,28 @@ export const getDashboard = createServerFn({ method: "GET" })
       .filter((b) => b.date === today)
       .sort((a, b) => a.startTime.localeCompare(b.startTime)),
     upcoming: upcoming.slice(0, 8),
+    week,
+    extra: {
+      jobsThisMonth: completedThisMonth.length,
+      avgTicket: completedThisMonth.length
+        ? Math.round(completedThisMonth.reduce((sum, b) => sum + earned(b), 0) / completedThisMonth.length)
+        : null,
+      // Past jobs still marked confirmed: done (or no-shows) but never closed
+      // out, so they're missing from revenue.
+      staleCount: active.filter((b) => b.status === "confirmed" && b.date < today).length,
+      today,
+      jobsLastMonth: completedLastMonth.length,
+      avgLastMonth: completedLastMonth.length
+        ? Math.round(completedLastMonth.reduce((sum, b) => sum + earned(b), 0) / completedLastMonth.length)
+        : null,
+      unpaidCount: unpaid.length,
+      unpaidAmount,
+      noPhotosCount: noPhotos.length,
+      repeatRate,
+      mobileShare: share(recent.filter((b) => b.location === "mobile").length),
+      addOnShare: share(recent.filter((b) => b.addOnIds.length > 0).length),
+      mixSample: recent.length,
+    },
     months,
     unit,
     byService: [...byService.values()].sort((a, b) => b.revenue - a.revenue),
@@ -1311,10 +1391,23 @@ export const getSales = createServerFn({ method: "GET" })
       });
     }
 
+    // Breakdowns cover the same months as the chart, so they always add up to
+    // the chart's own total (the Finance rule). Headline totals stay all-time.
+    const windowStart = `${months[0].key}-01`;
+    const inWindow = completed.filter((b) => b.date >= windowStart);
+
+    // Booked work for the next eight weeks, one bucket per week from today.
+    const pipelineWeeks = Array.from({ length: 8 }, () => 0);
+    const todayMs = new Date(`${today}T12:00:00Z`).getTime();
+    for (const b of upcoming) {
+      const days = Math.floor((new Date(`${b.date}T12:00:00Z`).getTime() - todayMs) / 86_400_000);
+      if (days >= 0 && days < 56) pipelineWeeks[Math.floor(days / 7)] += net(b);
+    }
+
     // By service.
-    const svc = new Map<string, { title: string; jobs: number; revenue: number }>();
-    for (const b of completed) {
-      const e = svc.get(b.serviceId) ?? { title: b.serviceTitle, jobs: 0, revenue: 0 };
+    const svc = new Map<string, { serviceId: string; title: string; jobs: number; revenue: number }>();
+    for (const b of inWindow) {
+      const e = svc.get(b.serviceId) ?? { serviceId: b.serviceId, title: b.serviceTitle, jobs: 0, revenue: 0 };
       e.jobs += 1;
       e.revenue += net(b);
       svc.set(b.serviceId, e);
@@ -1322,13 +1415,13 @@ export const getSales = createServerFn({ method: "GET" })
 
     // Add-on attach rate — which extras actually sell.
     const addons = new Map<string, number>();
-    for (const b of completed) {
+    for (const b of inWindow) {
       for (const t of b.addOnTitles ?? []) addons.set(t, (addons.get(t) ?? 0) + 1);
     }
 
     // Best customers by spend.
     const byClient = new Map<string, { name: string; jobs: number; spend: number }>();
-    for (const b of completed) {
+    for (const b of inWindow) {
       const key = b.clientId;
       const e = byClient.get(key) ?? { name: b.client?.name ?? "Unknown", jobs: 0, spend: 0 };
       e.jobs += 1;
@@ -1348,7 +1441,7 @@ export const getSales = createServerFn({ method: "GET" })
       .filter((b) => b.date.startsWith(lastMonthKey))
       .reduce((s, b) => s + net(b), 0);
 
-    const mobile = completed.filter((b) => b.location === "mobile");
+    const mobile = inWindow.filter((b) => b.location === "mobile");
 
     return {
       totals: {
@@ -1367,12 +1460,14 @@ export const getSales = createServerFn({ method: "GET" })
           .filter((b) => b.paymentStatus !== "paid" && b.paymentStatus !== "refunded")
           .reduce((s, b) => s + Math.max(0, net(b) - (b.amountPaid ?? 0)), 0),
         cancelled: bookings.filter((b) => b.status === "cancelled").length,
-        mobileShare: completed.length
-          ? Math.round((mobile.length / completed.length) * 100)
-          : 0,
+        windowJobs: inWindow.length,
+        windowTips: inWindow.reduce((s, b) => s + (b.tip ?? 0), 0),
+        withAddOns: inWindow.filter((b) => (b.addOnTitles ?? []).length > 0).length,
+        mobileShare: inWindow.length ? Math.round((mobile.length / inWindow.length) * 100) : 0,
         repeatCustomers: [...byClient.values()].filter((c) => c.jobs > 1).length,
       },
       months,
+      pipelineWeeks,
       byService: [...svc.values()].sort((a, b) => b.revenue - a.revenue),
       byAddOn: [...addons.entries()]
         .map(([title, count]) => ({ title, count }))

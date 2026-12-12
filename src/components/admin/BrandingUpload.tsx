@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import { ImageUp, Loader2 } from "lucide-react";
 
 import { uploadBrandingImage } from "@/lib/api/admin.functions";
+import { Button } from "@/components/admin/ui";
 
 /** Target size per slot. A logo must be square; a share image is 1.91:1. */
 const TARGET = {
@@ -50,6 +51,52 @@ async function normalise(
 }
 
 /**
+ * Drag-and-drop for any upload target in the admin.
+ *
+ * Returns handlers to spread on the element and whether a file is currently
+ * held over it. Dropping hands the first file to the same `onFile` the file
+ * picker uses, so a drop and a click go down exactly one upload path.
+ *
+ * A depth counter rather than a boolean: dragenter/dragleave also fire when
+ * the pointer crosses the zone's own children, and a plain flag flickered
+ * off every time it passed over the thumbnail.
+ */
+export function useFileDrop(onFile: (file: File) => void, disabled = false) {
+  const [dragging, setDragging] = useState(false);
+  const depth = useRef(0);
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
+  return {
+    dragging,
+    bind: {
+      onDragEnter: (e: DragEvent) => {
+        if (disabled || !hasFiles(e)) return;
+        e.preventDefault();
+        depth.current += 1;
+        setDragging(true);
+      },
+      onDragOver: (e: DragEvent) => {
+        if (disabled || !hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      },
+      onDragLeave: () => {
+        depth.current = Math.max(0, depth.current - 1);
+        if (depth.current === 0) setDragging(false);
+      },
+      onDrop: (e: DragEvent) => {
+        e.preventDefault();
+        depth.current = 0;
+        setDragging(false);
+        if (disabled) return;
+        const file = e.dataTransfer.files?.[0];
+        if (file) onFile(file);
+      },
+    },
+  };
+}
+
+/**
  * Upload a branding image and get back a URL on this domain.
  *
  * Sits beside the URL field rather than replacing it: pasting a link still
@@ -57,19 +104,30 @@ async function normalise(
  * doesn't rot — a link copied out of Facebook or Google Photos carries an
  * expiry stamp, and when it lapses the favicon, the installed app icon and
  * the logo on every email break together.
+ *
+ * Two looks from one component. Pass `value` (the current URL, even an empty
+ * one) and it becomes a drop zone with a thumbnail of what is set now — the
+ * SEO & branding page uses that. Without `value` it stays a compact pill
+ * button, so any other caller keeps the small control it had.
  */
 export function BrandingUpload({
   slot,
   onUploaded,
   label = "Upload",
+  value,
 }: {
   slot: "favicon" | "ogImage" | "emailLogo";
   onUploaded: (url: string) => void;
   label?: string;
+  /** The image set right now. Turns the button into a drop zone with a preview. */
+  value?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A pasted link can point at nothing; remember which URL failed so the
+  // thumbnail falls back to the placeholder instead of a broken-image icon.
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
 
   const pick = async (file: File) => {
     setBusy(true);
@@ -86,28 +144,92 @@ export function BrandingUpload({
     }
   };
 
+  const drop = useFileDrop((f) => void pick(f), busy);
+
+  const fileInput = (
+    <input
+      ref={input}
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      className="hidden"
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (file) void pick(file);
+      }}
+    />
+  );
+
+  const errorLine = error && (
+    <p role="alert" className="mt-1.5 text-[11.5px] font-medium text-destructive">
+      {error}
+    </p>
+  );
+
+  // Compact form: a plain outline pill.
+  if (value === undefined) {
+    return (
+      <div className="mt-2">
+        {fileInput}
+        <Button size="sm" disabled={busy} onClick={() => input.current?.click()}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageUp className="h-3.5 w-3.5" />}
+          {busy ? "Uploading…" : label}
+        </Button>
+        {errorLine}
+      </div>
+    );
+  }
+
+  // Drop-zone form. The thumbnail keeps the slot's real shape (square for a
+  // logo, 1.91:1 for a share image) so what you see is what gets served.
+  const wide = slot === "ogImage";
+  const showImage = Boolean(value) && brokenUrl !== value;
+
   return (
-    <div className="mt-2">
-      <input
-        ref={input}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) void pick(file);
-        }}
-      />
+    <div>
+      {fileInput}
       <button
         type="button"
         disabled={busy}
         onClick={() => input.current?.click()}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--fill-2)] px-3 py-1.5 text-[11.5px] font-semibold text-foreground ring-1 ring-inset ring-[var(--line-2)] transition hover:bg-[var(--fill-3)] disabled:opacity-50"
+        {...drop.bind}
+        className={`group flex w-full items-center gap-3.5 rounded-[12px] border border-dashed p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-progress ${
+          drop.dragging
+            ? "border-primary/60 bg-primary/5"
+            : "border-[var(--line-3)] bg-[var(--fill-1)] hover:border-primary/40 hover:bg-[var(--fill-2)]"
+        }`}
       >
-        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageUp className="h-3.5 w-3.5" />}
-        {busy ? "Uploading…" : label}
+        <span
+          className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[var(--fill-2)] ring-1 ring-inset ring-[var(--line-1)] ${
+            wide ? "h-[52px] w-[99px]" : "h-[52px] w-[52px]"
+          }`}
+        >
+          {showImage ? (
+            <img
+              src={value}
+              alt=""
+              className="h-full w-full object-contain"
+              onError={() => setBrokenUrl(value ?? null)}
+            />
+          ) : (
+            <ImageUp className="h-4 w-4 text-muted-foreground" />
+          )}
+          {busy && (
+            <span className="absolute inset-0 flex items-center justify-center bg-[var(--card)]/80">
+              <Loader2 className="h-4 w-4 animate-spin text-foreground" />
+            </span>
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-medium text-foreground">
+            {busy ? "Uploading…" : drop.dragging ? "Drop to upload" : label}
+          </span>
+          <span className="mt-0.5 block text-[11.5px] leading-snug text-muted-foreground">
+            Drag a file here or click to choose. PNG, JPEG or WebP, resized to{" "}
+            {TARGET[slot].w}×{TARGET[slot].h}.
+          </span>
+        </span>
       </button>
-      {error && <p className="mt-1.5 text-[11.5px] text-destructive">{error}</p>}
+      {errorLine}
     </div>
   );
 }

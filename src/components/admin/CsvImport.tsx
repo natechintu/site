@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { Check, FileUp, Upload, X } from "lucide-react";
+import { AnimatePresence } from "motion/react";
+import { Check, FileUp, Upload } from "lucide-react";
 
 import { importCustomers } from "@/lib/api/admin.functions";
-import {
-  Portal, Button, ErrorNote, Field, SuccessNote, inputCls } from "./ui";
+import { EditorModal } from "./EditorModal";
+import { Badge, Button, ErrorNote, Field, Select, SuccessNote, Toggle } from "./ui";
 
 /**
  * Minimal RFC-4180 CSV parser — handles quoted fields, escaped quotes and
@@ -151,143 +151,134 @@ export function CsvImport({ onDone }: { onDone: () => Promise<void> }) {
         <FileUp className="h-3.5 w-3.5" /> Import CSV
       </Button>
 
-      <Portal><AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setOpen(false)}
-            className="admin-theme fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.96, y: 16 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.98, y: 8 }}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--line-2)] bg-[var(--card)] p-6"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <h2 className="text-lg font-bold tracking-tight text-foreground">
-                    Import customers
-                  </h2>
-                  <p className="mt-1 text-[12.5px] text-muted-foreground">
-                    Upload a CSV from your old system. Matching emails are updated, not duplicated —
-                    so re-running the same file is safe.
-                  </p>
-                </div>
-                <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
+      {/* The shared dialog shell, so this matches every other create/edit
+          dialog: header, scrolling body, and the actions in a footer bar. */}
+      <EditorModal
+        open={open}
+        onClose={() => setOpen(false)}
+        width="lg"
+        title="Import customers"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>{rows ? "Cancel" : "Close"}</Button>
+            {rows && (
+              <Button
+                variant="primary"
+                loading={busy}
+                disabled={valid.length === 0}
+                onClick={doImport}
+              >
+                <Check className="h-3.5 w-3.5" /> Import {valid.length}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <p className="text-[12.5px] leading-relaxed text-muted-foreground">
+          Upload a CSV from your old system. Matching emails are updated, not duplicated — so
+          re-running the same file is safe.
+        </p>
 
-              <div className="mt-5">
-                <input
-                  ref={inputRef}
-                  type="file"
-                  accept=".csv,text/csv"
-                  className="hidden"
-                  onChange={(e) => onFile(e.target.files?.[0])}
-                />
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  className="flex w-full flex-col items-center gap-2 rounded-xl border border-dashed border-[var(--line-3)] bg-[var(--fill-1)] px-6 py-8 transition hover:border-primary/40 hover:bg-[var(--fill-2)]"
-                >
-                  <Upload className="h-5 w-5 text-primary" />
-                  <span className="text-[13px] font-semibold text-foreground">
-                    {rows ? "Choose a different file" : "Choose a CSV file"}
-                  </span>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".csv,text/csv"
+          className="hidden"
+          onChange={(e) => onFile(e.target.files?.[0])}
+        />
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="flex w-full flex-col items-center gap-2 rounded-[14px] border border-dashed border-[var(--line-3)] bg-[var(--fill-1)] px-6 py-8 text-center transition-colors hover:border-primary/40 hover:bg-[var(--fill-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+        >
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--card)] text-foreground shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-2)]">
+            <Upload className="h-4 w-4" />
+          </span>
+          <span className="text-[13px] font-medium text-foreground">
+            {rows ? "Choose a different file" : "Choose a CSV file"}
+          </span>
+          <span className="text-[11.5px] text-muted-foreground">
+            Works with exports from most booking tools
+          </span>
+        </button>
+
+        <AnimatePresence>
+          {error && <ErrorNote key="error">{error}</ErrorNote>}
+          {result && <SuccessNote key="result">{result}</SuccessNote>}
+        </AnimatePresence>
+
+        {rows && (
+          <>
+            <div className="border-t border-[var(--line-1)] pt-4">
+              <h3 className="text-[13.5px] font-semibold text-foreground">Match the columns</h3>
+              <p className="mt-0.5 text-[12px] text-muted-foreground">
+                Guessed from the file's headings. Name and email are required.
+              </p>
+            </div>
+
+            <Toggle
+              checked={hasHeader}
+              onChange={setHasHeader}
+              label="First row is a header"
+            />
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              {selects.map((s) => (
+                <Field key={s.key} label={`${s.label}${s.required ? " *" : ""}`}>
+                  <Select
+                    value={map[s.key]}
+                    onChange={(e) => setMap({ ...map, [s.key]: Number(e.target.value) })}
+                  >
+                    <option value={-1}>— none —</option>
+                    {headers.map((h, i) => (
+                      <option key={i} value={i}>
+                        {hasHeader ? h || `Column ${i + 1}` : `Column ${i + 1}`}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              ))}
+            </div>
+
+            {/* What will actually be sent, before anything is written. */}
+            <div className="overflow-hidden rounded-[12px] ring-1 ring-inset ring-[var(--line-1)]">
+              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--line-1)] bg-[var(--fill-1)] px-3.5 py-2.5">
+                <Badge tone={valid.length ? "success" : "neutral"}>
+                  {valid.length} ready to import
+                </Badge>
+                {skipped > 0 && (
                   <span className="text-[11.5px] text-muted-foreground">
-                    Works with exports from most booking tools
+                    {skipped} skipped (missing name or valid email)
                   </span>
-                </button>
+                )}
               </div>
-
-              <AnimatePresence>
-                {error && (
-                  <div className="mt-4">
-                    <ErrorNote>{error}</ErrorNote>
+              {valid.length === 0 ? (
+                <p className="px-3.5 py-3 text-[12px] text-muted-foreground">
+                  No rows have both a name and a valid email yet. Check the column matches above.
+                </p>
+              ) : (
+                valid.slice(0, 3).map((r, i) => (
+                  <div
+                    key={i}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 border-b border-[var(--line-1)] px-3.5 py-2 last:border-0"
+                  >
+                    <span className="truncate text-[12.5px] font-medium text-foreground">{r.name}</span>
+                    <span className="tnum text-[11.5px] text-muted-foreground">{r.phone}</span>
+                    <span className="col-span-2 truncate text-[11.5px] text-muted-foreground">
+                      {r.email}
+                    </span>
                   </div>
-                )}
-                {result && (
-                  <div className="mt-4">
-                    <SuccessNote>{result}</SuccessNote>
-                  </div>
-                )}
-              </AnimatePresence>
-
-              {rows && (
-                <>
-                  <label className="mt-5 flex items-center gap-2.5 text-[13px] text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={hasHeader}
-                      onChange={(e) => setHasHeader(e.target.checked)}
-                      className="h-4 w-4 rounded border-border accent-[var(--primary)]"
-                    />
-                    First row is a header
-                  </label>
-
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    {selects.map((s) => (
-                      <Field
-                        key={s.key}
-                        label={`${s.label}${s.required ? " *" : ""}`}
-                      >
-                        <select
-                          className={inputCls}
-                          value={map[s.key]}
-                          onChange={(e) =>
-                            setMap({ ...map, [s.key]: Number(e.target.value) })
-                          }
-                        >
-                          <option value={-1}>— none —</option>
-                          {headers.map((h, i) => (
-                            <option key={i} value={i}>
-                              {hasHeader ? h || `Column ${i + 1}` : `Column ${i + 1}`}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    ))}
-                  </div>
-
-                  <div className="mt-4 rounded-xl bg-[var(--fill-1)] p-3 ring-1 ring-inset ring-[var(--line-1)]">
-                    <p className="text-[12px] font-semibold text-foreground">
-                      {valid.length} ready to import
-                      {skipped > 0 && (
-                        <span className="font-normal text-muted-foreground">
-                          {" "}
-                          · {skipped} skipped (missing name or valid email)
-                        </span>
-                      )}
-                    </p>
-                    {valid.slice(0, 3).map((r, i) => (
-                      <p key={i} className="mt-1 truncate text-[11.5px] text-muted-foreground">
-                        {r.name} · {r.email} {r.phone && `· ${r.phone}`}
-                      </p>
-                    ))}
-                  </div>
-
-                  <div className="mt-5 flex justify-end gap-2">
-                    <Button onClick={() => setOpen(false)}>Cancel</Button>
-                    <Button
-                      variant="primary"
-                      loading={busy}
-                      disabled={valid.length === 0}
-                      onClick={doImport}
-                    >
-                      <Check className="h-3.5 w-3.5" /> Import {valid.length}
-                    </Button>
-                  </div>
-                </>
+                ))
               )}
-            </motion.div>
-          </motion.div>
+              {valid.length > 3 && (
+                <p className="border-t border-[var(--line-1)] px-3.5 py-2 text-[11.5px] text-muted-foreground">
+                  …and {valid.length - 3} more.
+                </p>
+              )}
+            </div>
+          </>
         )}
-      </AnimatePresence></Portal>
+      </EditorModal>
     </>
   );
 }

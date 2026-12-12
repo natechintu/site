@@ -157,12 +157,17 @@ export function duration(min: number): string {
  * grounds; the card text itself is always the foreground colour.
  */
 export function jobColor(job: Pick<Job, "serviceId" | "serviceTitle">): string {
+  return PACKAGE_LAYERS.find((p) => p.label === packageOf(job))!.color;
+}
+
+/** Which package family a job belongs to — the calendar's colour and layer. */
+export function packageOf(job: Pick<Job, "serviceId" | "serviceTitle">): string {
   const key = `${job.serviceId} ${job.serviceTitle}`.toLowerCase();
-  if (key.includes("diamond")) return "oklch(0.66 0.17 255)";
-  if (key.includes("gold")) return "oklch(0.76 0.15 75)";
-  if (key.includes("silver")) return "oklch(0.7 0.04 240)";
-  if (key.includes("ceramic") || key.includes("coat")) return "oklch(0.66 0.18 305)";
-  return "oklch(0.7 0.13 170)";
+  if (key.includes("diamond")) return "Diamond";
+  if (key.includes("gold")) return "Gold";
+  if (key.includes("silver")) return "Silver";
+  if (key.includes("ceramic") || key.includes("coat")) return "Ceramic";
+  return "Other";
 }
 
 export const PACKAGE_LEGEND = [
@@ -171,6 +176,9 @@ export const PACKAGE_LEGEND = [
   { label: "Silver", color: "oklch(0.7 0.04 240)" },
   { label: "Ceramic", color: "oklch(0.66 0.18 305)" },
 ];
+
+/** The legend plus "Other", for anything not in a named package. */
+export const PACKAGE_LAYERS = [...PACKAGE_LEGEND, { label: "Other", color: "oklch(0.7 0.13 170)" }];
 
 /** Customer's car in one line, or "" if none was given. */
 export function vehicleLine(job: Pick<Job, "vehicle">): string {

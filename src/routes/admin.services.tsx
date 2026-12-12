@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { CalendarClock, ImageIcon, Sparkles, Truck, Upload } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ImageIcon, Loader2, Upload } from "lucide-react";
 
 import {
   getAdminSettings,
@@ -13,34 +13,31 @@ import {
 } from "@/lib/api/admin.functions";
 import { CatalogEditor } from "@/components/admin/CatalogEditor";
 import { getCatalog } from "@/lib/api/booking.functions";
-import {
-  clearServiceImage,
-  getServiceImages,
-  setServiceImage,
-} from "@/lib/api/content.functions";
-import { Button, GlassCard, PageHeader, inputCls } from "@/components/admin/ui";
+import { clearServiceImage, getServiceImages, setServiceImage } from "@/lib/api/content.functions";
+import { Badge, Button, Section, SettingsRow, inputCls } from "@/components/admin/ui";
 
 export const Route = createFileRoute("/admin/services")({
   component: Services,
 });
 
+// Layout (2026-12 redesign): the package list comes first, because it's what
+// this page is for. The rules that act on every package (mobile fee, the
+// season price switch) and the ceramic and photo settings follow as Sections
+// of SettingsRows, each saving on its own exactly as before.
 function Services() {
   return (
     <>
-      <PageHeader
-        title="Services"
-        subtitle="Your packages. Edits here change the booking form immediately — price and duration are re-read on every booking."
-      />
-      <MobileFeeCard />
-      <NextPricesCard />
-      <CeramicModeCard />
-      <PackagePhotosCard />
       <CatalogEditor
         kind="service"
+        header={{
+          title: "Services",
+          subtitle:
+            "Your packages. Edits here change the booking form immediately — price and duration are re-read on every booking.",
+        }}
         labels={{
           titleField: "Package name",
           detailField: "Tagline",
-          detailHint: "Shown under the name, e.g. \"Interior & Exterior\".",
+          detailHint: 'Shown under the name, e.g. "Interior & Exterior".',
           addButton: "New package",
           emptyTitle: "No packages",
           emptyBody: "Add at least one package so customers have something to book.",
@@ -64,15 +61,49 @@ function Services() {
         }
         onDelete={(id) => removeService({ data: { id } })}
       />
+
+      <div className="mt-4 space-y-4">
+        <Section
+          title="Pricing rules"
+          description="Charges and price changes that apply across every package."
+        >
+          <MobileFeeRow />
+          <NextPricesRow />
+        </Section>
+        <CeramicModeCard />
+        <CeramicCopyEditor />
+        <PackagePhotosCard />
+      </div>
     </>
   );
+}
+
+/** Saved / failed line under a control. Token colours so it reads in light mode. */
+function InlineMsg({ msg }: { msg: { ok: boolean; text: string } | null }) {
+  if (!msg) return null;
+  return (
+    <p
+      role={msg.ok ? undefined : "alert"}
+      className={`text-[12.5px] ${msg.ok ? "text-[var(--success)]" : "text-destructive"}`}
+    >
+      {msg.text}
+    </p>
+  );
+}
+
+/**
+ * A row's control while its settings load. Holding the space keeps the card
+ * from growing a beat after the page appears.
+ */
+function RowSkeleton() {
+  return <div className="h-9 w-48 max-w-full rounded-[10px] bg-[var(--fill-2)]" aria-hidden />;
 }
 
 /**
  * The mobile fee, next to the prices it's added to. The same value is also
  * editable in Settings — both read and write the one `travelFee` setting.
  */
-function MobileFeeCard() {
+function MobileFeeRow() {
   const [fee, setFee] = useState<number | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -87,9 +118,8 @@ function MobileFeeCard() {
       .catch(() => undefined);
   }, []);
 
-  if (fee === null) return null;
-
   const save = async () => {
+    if (fee === null) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -105,46 +135,37 @@ function MobileFeeCard() {
   };
 
   return (
-    <GlassCard index={0} className="mb-5 p-5">
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2.5">
-            <Truck className="h-4 w-4 text-primary" />
-            <p className="text-[15px] font-semibold tracking-tight text-foreground">
-              Mobile detailing fee
-            </p>
+    <SettingsRow
+      label="Mobile detailing fee"
+      description="Added on top of the package when a customer picks mobile service. Set it to 0 to make mobile free."
+    >
+      {fee === null ? (
+        <RowSkeleton />
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-32">
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[13px] text-muted-foreground">
+                $
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                aria-label="Mobile detailing fee"
+                className={`${inputCls} tnum pl-7`}
+                value={fee}
+                onChange={(e) => setFee(Number(e.target.value))}
+              />
+            </div>
+            <Button variant="primary" loading={busy} disabled={fee === saved} onClick={save}>
+              Save fee
+            </Button>
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Added on top of the package when a customer picks mobile service. Set it to 0 to make
-            mobile free.
-          </p>
+          <InlineMsg msg={msg} />
         </div>
-        <div className="flex items-center gap-2">
-          <div className="relative w-32">
-            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[13px] text-muted-foreground">
-              $
-            </span>
-            <input
-              type="number"
-              min={0}
-              step={1}
-              aria-label="Mobile detailing fee"
-              className={`${inputCls} pl-7`}
-              value={fee}
-              onChange={(e) => setFee(Number(e.target.value))}
-            />
-          </div>
-          <Button variant="primary" loading={busy} disabled={fee === saved} onClick={save}>
-            Save
-          </Button>
-        </div>
-      </div>
-      {msg && (
-        <p className={`mt-2 text-[12px] ${msg.ok ? "text-emerald-300" : "text-destructive"}`}>
-          {msg.text}
-        </p>
       )}
-    </GlassCard>
+    </SettingsRow>
   );
 }
 
@@ -209,20 +230,16 @@ function PackagePhotosCard() {
   };
 
   return (
-    <GlassCard index={2} className="mb-5 p-6">
-      <div className="flex items-center gap-2.5">
-        <ImageIcon className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">Package photos</p>
-      </div>
-      <p className="mt-1 text-[12.5px] text-muted-foreground">
-        The picture on each package on your homepage.
-      </p>
+    <Section
+      title="Package photos"
+      description="The picture on each package on your homepage. Large images are shrunk before upload."
+    >
       {msg && (
-        <p className={`mt-3 text-[12.5px] ${msg.ok ? "text-emerald-400" : "text-red-400"}`}>
-          {msg.text}
-        </p>
+        <div className="mb-4">
+          <InlineMsg msg={msg} />
+        </div>
       )}
-      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-3">
         {PHOTO_PACKAGES.map((id) => (
           <PackagePhoto
             key={id}
@@ -234,7 +251,7 @@ function PackagePhotosCard() {
           />
         ))}
       </div>
-    </GlassCard>
+    </Section>
   );
 }
 
@@ -253,18 +270,22 @@ function PackagePhoto({
 }) {
   const [input, setInput] = useState<HTMLInputElement | null>(null);
   return (
-    <div>
-      <p className="text-[13px] font-semibold text-foreground">{title}</p>
-      <div className="mt-2 overflow-hidden rounded-xl border border-[var(--line-2)] bg-[var(--fill-1)]">
+    <div className="flex flex-col rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-2">
+      <div className="overflow-hidden rounded-[10px] bg-[var(--fill-2)] ring-1 ring-inset ring-[var(--line-1)]">
         {url ? (
-          <img src={url} alt={`${title} photo`} className="h-32 w-full object-cover" />
+          <img src={url} alt={`${title} photo`} className="aspect-[4/3] w-full object-cover" />
         ) : (
-          <div className="flex h-32 items-center justify-center text-[12px] text-muted-foreground">
+          <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 text-[12px] text-muted-foreground">
+            <ImageIcon className="h-5 w-5" />
             Using the default photo
           </div>
         )}
       </div>
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div className="flex items-center justify-between gap-2 px-1.5 pb-1 pt-3">
+        <p className="truncate text-[13px] font-semibold text-foreground">{title}</p>
+        <Badge tone={url ? "success" : "neutral"}>{url ? "Your photo" : "Default"}</Badge>
+      </div>
+      <div className="flex flex-wrap gap-2 px-1.5 pb-1.5 pt-2">
         <Button size="sm" variant="primary" loading={busy} onClick={() => input?.click()}>
           <Upload className="h-3.5 w-3.5" /> {url ? "Replace" : "Upload"}
         </Button>
@@ -293,7 +314,11 @@ type CeramicMode = "hidden" | "soon" | "open";
 
 const CERAMIC_OPTIONS: { id: CeramicMode; label: string; hint: string }[] = [
   { id: "hidden", label: "Hidden", hint: "Not shown anywhere on the site." },
-  { id: "soon", label: "Coming soon", hint: "Shown on the homepage without prices. Can't be booked." },
+  {
+    id: "soon",
+    label: "Coming soon",
+    hint: "Shown on the homepage without prices. Can't be booked.",
+  },
   { id: "open", label: "Open for reservations", hint: "Prices shown, and customers can book it." },
 ];
 
@@ -324,50 +349,72 @@ function CeramicModeCard() {
     }
   };
 
+  const current = CERAMIC_OPTIONS.find((o) => o.id === mode);
+
   return (
-    <GlassCard index={1} className="mb-5 p-6">
-      <div className="flex items-center gap-2.5">
-        <Sparkles className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">
-          Ceramic coating on the site
-        </p>
-      </div>
-      <p className="mt-1 text-[12.5px] text-muted-foreground">
-        Prices and wording for each coating are edited in the package list below.
-      </p>
-      <div
-        className="mt-4 grid gap-2 sm:grid-cols-3"
-        role="radiogroup"
-        aria-label="Ceramic coating on the site"
+    <Section
+      title="Ceramic coating"
+      description="Prices and wording for each coating are edited in the package list above."
+      actions={
+        <Badge tone={mode === "open" ? "success" : mode === "soon" ? "warning" : "neutral"}>
+          {current?.label}
+        </Badge>
+      }
+    >
+      <SettingsRow
+        label="On the site"
+        description="Saves as soon as you pick. Customers see the change on their next page load."
       >
-        {CERAMIC_OPTIONS.map((o) => {
-          const active = mode === o.id;
-          return (
-            <button
-              key={o.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={busy !== null}
-              onClick={() => void pick(o.id)}
-              className={`rounded-xl border p-4 text-left transition-colors ${
-                active
-                  ? "border-primary bg-primary/10"
-                  : "border-[var(--line-2)] bg-[var(--fill-1)] hover:border-primary/40"
-              }`}
-            >
-              <p className="text-[13.5px] font-semibold text-foreground">
-                {o.label}
-                {busy === o.id && " …"}
-              </p>
-              <p className="mt-1 text-[12px] leading-snug text-muted-foreground">{o.hint}</p>
-            </button>
-          );
-        })}
-      </div>
-      {error && <p className="mt-3 text-[12.5px] text-red-400">{error}</p>}
-      <CeramicCopyEditor />
-    </GlassCard>
+        {/* A radio list rather than a segmented control: each choice needs
+            its one-line consequence next to it. */}
+        <div
+          role="radiogroup"
+          aria-label="Ceramic coating on the site"
+          className="overflow-hidden rounded-[12px] border border-[var(--line-1)] bg-[var(--card)]"
+        >
+          {CERAMIC_OPTIONS.map((o) => {
+            const active = mode === o.id;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={busy !== null}
+                onClick={() => void pick(o.id)}
+                className={`flex w-full items-start gap-3 border-b border-[var(--line-1)] px-4 py-3 text-left transition-colors last:border-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50 disabled:cursor-wait ${
+                  active ? "bg-[var(--fill-1)]" : "hover:bg-[var(--fill-1)]"
+                }`}
+              >
+                <span
+                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset transition-colors ${
+                    active ? "bg-primary ring-primary" : "bg-[var(--card)] ring-[var(--line-3)]"
+                  }`}
+                >
+                  {active && <span className="h-1.5 w-1.5 rounded-full bg-[var(--card)]" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                    {o.label}
+                    {busy === o.id && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                    )}
+                  </span>
+                  <span className="mt-0.5 block text-[12px] leading-snug text-muted-foreground">
+                    {o.hint}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {error && (
+          <p role="alert" className="mt-2 text-[12.5px] text-destructive">
+            {error}
+          </p>
+        )}
+      </SettingsRow>
+    </Section>
   );
 }
 
@@ -395,7 +442,9 @@ function CeramicCopyEditor() {
     setBusy(true);
     setMsg(null);
     try {
-      await saveCeramicCopy({ data: { ceramicIntro: intro, ceramicPoints: points, ceramicNote: note } });
+      await saveCeramicCopy({
+        data: { ceramicIntro: intro, ceramicPoints: points, ceramicNote: note },
+      });
       setMsg({ ok: true, text: "Saved. The homepage shows it now." });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Couldn't save." });
@@ -405,60 +454,92 @@ function CeramicCopyEditor() {
   };
 
   return (
-    <div className="mt-6 border-t border-[var(--line-2)] pt-5">
-      <p className="text-[13.5px] font-semibold text-foreground">Section wording</p>
-      <p className="mt-1 text-[12px] text-muted-foreground">
-        Each coating's own name, price and description are edited in the package list below.
-      </p>
-      <label className="mt-4 block text-[12px] font-medium text-muted-foreground">
-        Intro
+    <Section
+      title="Ceramic section wording"
+      description="The homepage section around the coatings. Each coating's own name, price and description are edited in the package list above."
+      footer={
+        <>
+          <div className="mr-auto">
+            <InlineMsg msg={msg} />
+          </div>
+          <Button variant="primary" loading={busy} onClick={save}>
+            Save wording
+          </Button>
+        </>
+      }
+    >
+      <SettingsRow label="Intro" description="The paragraph under the section heading.">
         <textarea
-          className={`${inputCls} mt-1.5 min-h-[88px]`}
+          aria-label="Intro"
+          className={`${inputCls} min-h-[88px] resize-y`}
           value={intro}
           maxLength={600}
           onChange={(e) => setIntro(e.target.value)}
         />
-      </label>
-      <div className="mt-3 grid gap-3 sm:grid-cols-3">
-        {points.map((p, i) => (
-          <label key={i} className="block text-[12px] font-medium text-muted-foreground">
-            Highlight {i + 1}
-            <input
-              className={`${inputCls} mt-1.5`}
+      </SettingsRow>
+      <SettingsRow
+        label="Highlights"
+        description="Up to three short points. Leave one blank to hide it."
+      >
+        <div className="space-y-2">
+          {points.map((p, i) => (
+            <HighlightInput
+              key={i}
+              n={i + 1}
               value={p}
-              maxLength={80}
-              placeholder="Leave blank to hide"
-              onChange={(e) => setPoints(points.map((x, j) => (j === i ? e.target.value : x)))}
+              onChange={(v) => setPoints(points.map((x, j) => (j === i ? v : x)))}
             />
-          </label>
-        ))}
-      </div>
-      <label className="mt-3 block text-[12px] font-medium text-muted-foreground">
-        Note under the coatings
+          ))}
+        </div>
+      </SettingsRow>
+      <SettingsRow
+        label="Note under the coatings"
+        description="Small print below the coating cards."
+      >
         <textarea
-          className={`${inputCls} mt-1.5 min-h-[72px]`}
+          aria-label="Note under the coatings"
+          className={`${inputCls} min-h-[72px] resize-y`}
           value={note}
           maxLength={600}
           onChange={(e) => setNote(e.target.value)}
         />
-      </label>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Button variant="primary" loading={busy} onClick={save}>
-          Save wording
-        </Button>
-        {msg && (
-          <p className={`text-[12.5px] ${msg.ok ? "text-emerald-400" : "text-red-400"}`}>{msg.text}</p>
-        )}
-      </div>
-    </div>
+      </SettingsRow>
+    </Section>
+  );
+}
+
+/** Numbered single-line input for one ceramic highlight. */
+function HighlightInput({
+  n,
+  value,
+  onChange,
+}: {
+  n: number;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2.5">
+      <span className="tnum flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--fill-2)] text-[11.5px] font-medium text-muted-foreground ring-1 ring-inset ring-[var(--line-1)]">
+        {n}
+      </span>
+      <input
+        aria-label={`Highlight ${n}`}
+        className={inputCls}
+        value={value}
+        maxLength={80}
+        placeholder="Leave blank to hide"
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
   );
 }
 
 /**
  * When next season's prices start. Each package's next price is set in its
- * own editor below; on this date they all take over at once.
+ * own editor above; on this date they all take over at once.
  */
-function NextPricesCard() {
+function NextPricesRow() {
   const [date, setDate] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -469,8 +550,6 @@ function NextPricesCard() {
       .catch(() => undefined);
   }, []);
 
-  if (date === null) return null;
-
   const save = async (value: string) => {
     setBusy(true);
     setMsg(null);
@@ -479,7 +558,9 @@ function NextPricesCard() {
       setDate(r.nextPriceDate);
       setMsg({
         ok: true,
-        text: r.nextPriceDate ? "Saved. Prices switch over on that date." : "Price change cancelled.",
+        text: r.nextPriceDate
+          ? "Saved. Prices switch over on that date."
+          : "Price change cancelled.",
       });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : "Couldn't save." });
@@ -489,37 +570,40 @@ function NextPricesCard() {
   };
 
   return (
-    <GlassCard index={1} className="mb-5 p-6">
-      <div className="flex items-center gap-2.5">
-        <CalendarClock className="h-4 w-4 text-primary" />
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">Next season prices</p>
-      </div>
-      <p className="mt-1 text-[12.5px] text-muted-foreground">
-        Set each package's next season price in its editor below. Current prices stay until this
-        date; from then on the new ones are shown and charged.
-      </p>
-      <div className="mt-4 flex flex-wrap items-end gap-3">
-        <label className="block text-[12px] font-medium text-muted-foreground">
-          New prices start on
-          <input
-            className={`${inputCls} mt-1.5 w-[180px]`}
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
-        </label>
-        <Button variant="primary" loading={busy} onClick={() => void save(date)}>
-          Save date
-        </Button>
-        {date && (
-          <Button onClick={() => void save("")} disabled={busy}>
-            Cancel change
-          </Button>
-        )}
-      </div>
-      {msg && (
-        <p className={`mt-3 text-[12.5px] ${msg.ok ? "text-emerald-400" : "text-red-400"}`}>{msg.text}</p>
+    <SettingsRow
+      label="Next season prices"
+      description="Set each package's next season price in its editor above. Current prices stay until this date; from then on the new ones are shown and charged."
+    >
+      {date === null ? (
+        <RowSkeleton />
+      ) : (
+        <div className="space-y-2">
+          <ControlLabel>New prices start on</ControlLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="New prices start on"
+              className={`${inputCls} w-[180px]`}
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
+            <Button variant="primary" loading={busy} onClick={() => void save(date)}>
+              Save date
+            </Button>
+            {date && (
+              <Button onClick={() => void save("")} disabled={busy}>
+                Cancel change
+              </Button>
+            )}
+          </div>
+          <InlineMsg msg={msg} />
+        </div>
       )}
-    </GlassCard>
+    </SettingsRow>
   );
+}
+
+/** Small caption above a control inside a SettingsRow. */
+function ControlLabel({ children }: { children: ReactNode }) {
+  return <p className="text-[12px] font-medium text-muted-foreground">{children}</p>;
 }

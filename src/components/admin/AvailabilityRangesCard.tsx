@@ -3,8 +3,18 @@ import { AnimatePresence, motion } from "motion/react";
 import { CalendarRange, Plus, Trash2 } from "lucide-react";
 
 import { getAdminSettings, saveAvailability } from "@/lib/api/admin.functions";
-import { WeekEditor } from "./ScheduleCard";
-import { Button, ErrorNote, Field, GlassCard, Spinner, SuccessNote, Toggle, inputCls } from "./ui";
+import { SaveStatus, SectionLoading, WeekEditor } from "./ScheduleCard";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  ErrorNote,
+  Field,
+  IconButton,
+  Section,
+  Toggle,
+  inputCls,
+} from "./ui";
 
 type Settings = Awaited<ReturnType<typeof getAdminSettings>>["settings"];
 type Range = Settings["availabilityRanges"][number];
@@ -36,7 +46,13 @@ export function AvailabilityRangesCard() {
   }, []);
 
   if (!ranges || !baseWeek) {
-    return error ? <ErrorNote>{error}</ErrorNote> : <Spinner label="Loading availability…" />;
+    return error ? (
+      <Section title="Availability by date">
+        <ErrorNote>{error}</ErrorNote>
+      </Section>
+    ) : (
+      <SectionLoading title="Availability by date" label="Loading availability…" />
+    );
   }
 
   const update = (id: string, patch: Partial<Range>) =>
@@ -65,39 +81,34 @@ export function AvailabilityRangesCard() {
   };
 
   return (
-    <GlassCard index={6} className="p-6 lg:col-span-2">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <CalendarRange className="h-4 w-4 text-primary" />
-            <p className="text-[15px] font-semibold tracking-tight text-foreground">
-              Availability by date
-            </p>
-          </div>
-          <p className="mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted-foreground">
-            Set date ranges, like June 1 to July 20, and optionally give each its own days and
-            hours. Days off inside a range still come from Time off and your calendar.
-          </p>
-        </div>
-        <Button variant="primary" loading={busy} onClick={save}>
-          Save availability
-        </Button>
-      </div>
-
-      <AnimatePresence>
-        {error && (
-          <div className="mt-4">
-            <ErrorNote>{error}</ErrorNote>
-          </div>
-        )}
-        {ok && (
-          <div className="mt-4">
-            <SuccessNote>{ok}</SuccessNote>
-          </div>
-        )}
-      </AnimatePresence>
-
-      <div className="mt-5">
+    <Section
+      title="Availability by date"
+      description="Set date ranges, like June 1 to July 20, and optionally give each its own days and hours. Days off inside a range still come from Time off and your calendar."
+      actions={
+        ranges.length > 0 && (
+          <Button size="sm" onClick={add}>
+            <Plus className="h-3.5 w-3.5" /> Add a date range
+          </Button>
+        )
+      }
+      footer={
+        <>
+          <SaveStatus
+            ok={ok}
+            error={error}
+            idle={
+              ranges.length === 0
+                ? "No ranges: your weekly hours apply all year."
+                : `${ranges.length} ${ranges.length === 1 ? "range" : "ranges"}`
+            }
+          />
+          <Button variant="primary" loading={busy} onClick={save}>
+            Save availability
+          </Button>
+        </>
+      }
+    >
+      <div className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] px-4 py-3.5">
         <Toggle
           checked={only}
           onChange={setOnly}
@@ -106,42 +117,62 @@ export function AvailabilityRangesCard() {
         />
       </div>
 
-      <div className="mt-5 space-y-3">
+      <div className="mt-4 space-y-3">
         {ranges.length === 0 && (
-          <p className="rounded-xl border border-dashed border-[var(--line-2)] px-4 py-5 text-center text-[13px] text-muted-foreground">
-            No ranges yet. Add one to open for a stretch of dates or set special hours.
-          </p>
+          <EmptyState
+            icon={CalendarRange}
+            title="No date ranges yet"
+            body="Add one to open for a stretch of dates or set special hours, like a shorter summer week."
+            action={
+              <Button onClick={add}>
+                <Plus className="h-3.5 w-3.5" /> Add a date range
+              </Button>
+            }
+          />
         )}
 
         <AnimatePresence initial={false}>
           {ranges.map((r) => (
             <motion.div
               key={r.id}
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.25 }}
-              className="overflow-hidden"
+              layout
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.2 }}
+              className="rounded-[12px] border border-[var(--line-1)] bg-[var(--card)] shadow-[var(--edge-light)]"
             >
-              <div className="rounded-xl border border-[var(--line-2)] bg-[var(--fill-1)] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <p className="text-[13.5px] font-semibold text-foreground">
-                    {r.label || "Range"}{" "}
-                    <span className="font-normal text-muted-foreground">
-                      · {pretty(r.start)} – {pretty(r.end)}
-                    </span>
+              {/* Range header: what it's called, the dates, and whether it
+                  brings its own hours — readable without opening anything. */}
+              <div className="flex items-start gap-3 border-b border-[var(--line-1)] px-4 py-3">
+                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--fill-2)] text-muted-foreground ring-1 ring-inset ring-[var(--line-1)]">
+                  <CalendarRange className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-semibold text-foreground">
+                    {r.label || "Untitled range"}
                   </p>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setRanges(ranges.filter((x) => x.id !== r.id))}
-                    aria-label="Remove this range"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className="tnum text-[12px] text-muted-foreground">
+                      {pretty(r.start)} – {pretty(r.end)}
+                    </span>
+                    <Badge tone={r.schedule ? "accent" : "neutral"}>
+                      {r.schedule ? "Custom hours" : "Weekly hours"}
+                    </Badge>
+                  </div>
                 </div>
+                <IconButton
+                  label="Remove this range"
+                  size="sm"
+                  onClick={() => setRanges(ranges.filter((x) => x.id !== r.id))}
+                  className="hover:text-destructive"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
 
-                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="space-y-4 px-4 py-4">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <Field label="Name (optional)">
                     <input
                       className={inputCls}
@@ -170,32 +201,27 @@ export function AvailabilityRangesCard() {
                   </Field>
                 </div>
 
-                <div className="mt-4">
-                  <Toggle
-                    checked={Boolean(r.schedule)}
-                    onChange={(on) =>
-                      update(r.id, { schedule: on ? baseWeek.map((d) => ({ ...d })) : null })
-                    }
-                    label="Custom days and hours for this range"
-                    hint="Off: these dates use your regular weekly schedule."
-                  />
-                </div>
+                <Toggle
+                  checked={Boolean(r.schedule)}
+                  onChange={(on) =>
+                    update(r.id, { schedule: on ? baseWeek.map((d) => ({ ...d })) : null })
+                  }
+                  label="Custom days and hours for this range"
+                  hint="Off: these dates use your regular weekly schedule."
+                />
 
                 <AnimatePresence initial={false}>
                   {r.schedule && (
                     <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.25 }}
-                      className="overflow-hidden"
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, transition: { duration: 0.12 } }}
+                      transition={{ duration: 0.2 }}
                     >
-                      <div className="pt-4">
-                        <WeekEditor
-                          week={r.schedule}
-                          onChange={(week) => update(r.id, { schedule: week })}
-                        />
-                      </div>
+                      <WeekEditor
+                        week={r.schedule}
+                        onChange={(week) => update(r.id, { schedule: week })}
+                      />
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -204,10 +230,6 @@ export function AvailabilityRangesCard() {
           ))}
         </AnimatePresence>
       </div>
-
-      <Button className="mt-4" onClick={add}>
-        <Plus className="h-3.5 w-3.5" /> Add a date range
-      </Button>
-    </GlassCard>
+    </Section>
   );
 }

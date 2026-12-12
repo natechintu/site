@@ -144,7 +144,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       // Satoshi — the public site's typeface (Fontshare, not Google Fonts).
       { rel: "stylesheet", href: "https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" },
+      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" },
     ],
     };
   },
@@ -156,8 +156,18 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    // suppressHydrationWarning: the script below may add `admin-light` to
+    // <html> before React hydrates.
+    <html lang="en" suppressHydrationWarning>
       <head>
+        {/* Admin light/dark before first paint. The server can't know the
+            saved choice, so admin pages used to paint dark and then fade to
+            light. Mirrors read() in components/admin/theme.tsx. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{if(/^\\/(admin|login)/.test(location.pathname)){var t=localStorage.getItem("dbn_admin_theme");if(t==="light"||(!t&&matchMedia("(prefers-color-scheme: light)").matches))document.documentElement.classList.add("admin-light")}}catch(e){}`,
+          }}
+        />
         <HeadContent />
       </head>
       <body>

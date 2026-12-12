@@ -144,6 +144,15 @@ The ask: a booking system with real Google Calendar sync, plus an admin backend 
     `TabBar`, whose active pill is one element shared across tabs via `layoutId`, so Motion
     tweens it between options instead of hard-cutting a background.
 
+    **Key the page wrapper on `resolvedLocation`, not `location`** (fixed 2026-12-12).
+    `location` changes the moment a link is clicked, but `<Outlet/>` keeps rendering the old
+    page until the new route's code has loaded, so keying on it remounted the OLD page for a
+    few frames ("Loading customers…" flashed on the way to Orders). Admin nav links also use
+    `preload="intent"` (code only: admin routes have no loaders; don't set it router-wide,
+    the public routes' loaders would then fire on every hover). `Spinner` waits 350ms before
+    showing, so fast loads never flash "Loading…". `.admin-page-in` uses fill-mode
+    `backwards`: `both` left an identity transform that broke `position: fixed` children.
+
 16. **Stripe and webhooks are real, and deliberately narrow.** `stripe.server.ts` talks to
     Stripe's REST API with plain `fetch` (no SDK, same reasoning as Resend over nodemailer). It
     verifies a key by asking Stripe whose account it is — a real check, not a format test — and
@@ -194,28 +203,22 @@ The ask: a booking system with real Google Calendar sync, plus an admin backend 
 
 25. **CSS gotcha — use `overflow: clip`, not `hidden`, on anything with a translated `::after`.** The `sheen` and `btn-liquid` utilities have a decorative `::after` at `translateX(-120%)`. A transform contributes to an element's *scrollable overflow region*, and `overflow: hidden` still creates a scroll container — so focusing a child (tabbing to a time slot) made the browser scroll the whole wizard panel ~250px sideways and shove its content out of view. `overflow: clip` clips identically but never becomes scrollable. There are comments on both utilities in `styles.css`; don't "tidy" them back to `hidden`.
 
-26. **Admin calendar: horizontal timeline on desktop, vertical on phones.** `/admin/calendar`
-    follows the owner's reference (frosted "stage", Day/Week/Month pill bar, tall day capsules, a
-    Work hours / Full day switch, an event filter, a Today button that appears only when you've
-    navigated away). Desktop/tablet: hours run ACROSS and jobs are cards whose width is their
-    duration (`calendar/Timeline.tsx`); Week is the same component with a row per day, like a
-    dispatch board. **Phones never scroll sideways** — that's what Jobber and Square
-    Appointments do: Day is a vertical column with time down the left (`calendar/DayColumn.tsx`)
-    and Week is a day-by-day list. `useIsPhone()` renders one or the other, not both.
-    **On a phone the calendar is exactly one screen** (`useFitToScreen`): the stage is sized from
-    where it starts down to the bottom tab bar, its body scrolls internally (`data-cal-scroll`),
-    `DayColumn` opens it at "now" / the first job / opening time, Work hours + filter sit behind
-    a sliders button, and New appointment is a floating + — the Google/Apple Calendar pattern.
-    Before this the Day view was a 1,924px page on an 852px iPhone 16. Swiping the
-    header steps day/week/month; content slides in the direction you moved (`AnimatePresence`
-    `popLayout`, so no empty frame between views). Overlapping jobs split into lanes
-    (`placeLanes`); time off is a see-through band above jobs, never a lane. Day data for the
-    whole visible span is built in ONE pass by `buildContents()` with cached `Intl` formatters —
-    building a formatter per event per day was the slowest thing on the page.
-    Colours come only from the admin theme tokens (`.cal-stage` / `.cal-*` in `styles.css`).
-    Gotcha: mix colours with `transparent` in **srgb**, not oklch — oklch dragged the hue toward
-    red and tinted the dark theme brown.
-
+26. **Admin calendar (rebuilt 2026-12-12, Billables / SakaniUI layout).** `/admin/calendar`
+    is one flat board filling the screen (`useFitToScreen` sizes it on every breakpoint):
+    a toolbar (Today, ‹ ›, range label, Month/Week/Day/Agenda segmented control, black "New
+    appointment"), the board, and at `xl` a 284px right rail (mini month, Everywhere/Mobile/Shop,
+    per-package layer switches, Google events / Time off / full-day switches, Calendars, the
+    day's availability and Block day). Below `xl` the rail's controls fold out of a sliders
+    button. Day and Week share `calendar/TimeGrid.tsx` (hours down the left, a now line, closed
+    hours shaded, overlapping jobs in lanes via `placeLanes`, all-day lane for Google all-day
+    events, its own `data-cal-scroll` scroller that opens at now / first job / opening time).
+    Agenda lists days with time, colour bar, money and dashed "Free 9–11 AM" gaps; Month shows
+    Billables-style dot lines. Job colours come from the package (`packageOf` /
+    `PACKAGE_LAYERS` in `calendar/model.ts`). **Phones never scroll sideways**: Day gets a day
+    strip above the grid, Week renders as the agenda, New appointment is a floating +, swiping
+    the toolbar steps the range. ← / → step and T jumps to today. The old `Timeline.tsx` and
+    `DayColumn.tsx` are gone. Prefs (view, layers, full day) persist in localStorage
+    `dbn.admin.calendar.prefs`.
 27. **Smoothness rules (measured, not guessed).** Every admin animation moves only `transform` and
     `opacity`. Specifically, do not reintroduce:
     - **`backdrop-filter` on admin panels, modal scrims, or the phone header/bottom bar.** The
@@ -265,6 +268,13 @@ The ask: a booking system with real Google Calendar sync, plus an admin backend 
     the existing `setBookingStatus`, so calendar sync, webhooks and emails behave exactly as from
     Appointments. Owed = price − discount + tip − amountPaid, the same formula as payment links.
 
+    **Rebuilt 2026-12-12 as a phone-first animated screen:** dark stopwatch card with rolling
+    digits and a ring against the booked length, slide-to-start, pinned bottom action bar
+    (BottomNav is hidden on `/admin/job/*`), Wake Lock while the clock runs, a confetti burst
+    on finishing. Tip and method state now live in the page, because the Finish action sits
+    in the pinned bar outside the sliding step content (a transformed parent breaks
+    `position: fixed`).
+
     Push diagnostics (#28 follow-up): each device stores its last error (`lastError`), the
     Settings card lists every device with its last result, and "Send a test" reports the push
     service's exact reply. Bookings you make yourself only notify with "My own changes too" on.
@@ -285,6 +295,22 @@ The ask: a booking system with real Google Calendar sync, plus an admin backend 
     Past jobs are safe: a booking stores its own total, discount, tip and amount paid, and the
     admin's itemised breakdown now reads the package line back out of the stored total instead
     of today's catalog price.
+
+31. **Admin redesign (2026-12-12): BoardUI look.** The owner pointed at BoardUI, Panelo,
+    Kobra, AffectUI, transitions.dev, libraries.dev, Billables and SakaniUI, and asked for
+    pages that look like them. Light mode uses BoardUI's measured values: white page, grey
+    `--panel` trays holding white `--card` items (`.admin-card`), `#ebebeb` hairlines, a
+    floating grey sidebar card (`.admin-sidebar`, r24, inset 8px) whose active item is a blue
+    gradient chip (`.admin-nav-active`, `--accent-fill`), tinted r6 status pills
+    (`--success-soft` etc.), bordered r16 tables with a grey header band, r10/r8 buttons.
+    Primary buttons stay the inverse surface (black on light). Font is Inter. The old raised
+    page sheet (`.admin-sheet` rule) and the teal nav rail were removed; `admin-sheet` is still
+    on `<main>` as a hook but has no styles. An inline script in `__root.tsx` applies the saved
+    light/dark choice before first paint on /admin and /login (it used to paint dark, then fade).
+    Two global rules in `styles.css` do work pages would otherwise repeat: `.admin-theme
+    .uppercase` drops all-caps, and pale `text-emerald-300` / `text-amber-300` shades map to the
+    state tokens. Cards don't stagger in or lift on hover; the page settles in as one piece.
+    The sidebar has a "Jump to" box (Ctrl/⌘ K). Full guide: `docs/admin-design.md`.
 
 ## File map — everything added/changed this session
 

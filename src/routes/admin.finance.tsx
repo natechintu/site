@@ -3,18 +3,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
-  ArrowDownRight,
-  ArrowUpRight,
   Boxes,
-  Coins,
+  Download,
   Info,
   Landmark,
   Plus,
-  Receipt,
   Trash2,
-  TrendingDown,
-  TrendingUp,
-  Wallet,
   Wrench,
 } from "lucide-react";
 
@@ -22,13 +16,24 @@ import { getFinance, listAdminExpenses, removeExpense, saveExpense } from "@/lib
 import { EditorModal, FieldRow } from "@/components/admin/EditorModal";
 import { TabBar } from "@/components/admin/TabBar";
 import {
+  ChartFrame,
+  ChartTooltip,
+  LegendDot,
+  labelVisibility,
+  niceScale,
+  tooltipAnchor,
+} from "@/components/admin/RevenueChart";
+import { Card, CardEmpty, DashHeader, HeadLink, Kpi, Muted } from "@/components/admin/dash";
+import { jobColor } from "@/components/admin/calendar/model";
+import {
+  Badge,
   Button,
+  Delta,
   ErrorNote,
   Field,
-  GlassCard,
-  PageHeader,
+  IconButton,
+  Select,
   Spinner,
-  StatTile,
   SuccessNote,
   inputCls,
   money,
@@ -48,14 +53,27 @@ const TYPE_LABEL: Record<string, string> = {
   equipment: "Equipment",
 };
 
-const TYPE_STYLE: Record<string, string> = {
-  cogs: "bg-amber-400/12 text-amber-300 ring-amber-400/25",
-  operating: "bg-sky-400/12 text-sky-300 ring-sky-400/25",
-  equipment: "bg-violet-400/12 text-violet-300 ring-violet-400/25",
+// One colour per expense type, used by the chart, the category bars and the
+// ledger chips alike, so "amber means supplies" holds across the whole page.
+const TYPE_DOT: Record<string, string> = {
+  cogs: "bg-[var(--viz-amber)]",
+  operating: "bg-[var(--viz-sky)]",
+  equipment: "bg-[var(--viz-grey)]",
 };
 
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+/** Today as a local calendar date, for finding the bucket we're currently in. */
+function localToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Percent change, or null when there is no baseline to compare against. */
+function change(now: number, before: number): number | null {
+  return before !== 0 ? ((now - before) / Math.abs(before)) * 100 : null;
 }
 
 type Draft = {
@@ -201,14 +219,27 @@ function Finance() {
 
   const t = fin.totals;
   const peak = Math.max(1, ...fin.months.map((m) => Math.max(m.revenue, m.cogs + m.operating + m.equipment)));
+  const span = `last ${months} ${unit === "week" ? "weeks" : "months"}`;
+  const periodWord = unit === "week" ? "week" : "month";
+
+  // The bucket we're in now and the one before it, read straight off the
+  // chart's own buckets. The headline tiles are totals for the whole window,
+  // which has nothing to compare against, so the only honest delta on this
+  // page is this period so far against the previous one — and it's labelled
+  // as exactly that, beside the chart it comes from.
+  const today = localToday();
+  const curIdx = fin.months.findIndex((m) => m.start <= today && today <= m.end);
+  const cur = curIdx > 0 ? fin.months[curIdx] : null;
+  const prev = curIdx > 0 ? fin.months[curIdx - 1] : null;
+  const spendOf = (m: Finance["months"][number]) => m.cogs + m.operating + m.equipment;
 
   return (
     <>
-      <PageHeader
+      <DashHeader
+        eyebrow={`Profit and loss, ${span}`}
         title="Finance"
-        subtitle={`Revenue from completed jobs, minus what you actually spent, over the last ${months} ${unit === "week" ? "weeks" : "months"}. Every figure traces to a real record — nothing is estimated unless it says so.`}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <TabBar
               layoutId="fin-unit"
               size="sm"
@@ -223,383 +254,388 @@ function Finance() {
                 { value: "month" as const, label: "Monthly" },
               ]}
             />
-            <select
+            <Select
+              compact
+              className="shrink-0"
               value={months}
               onChange={(e) => setMonths(Number(e.target.value))}
               aria-label="How far back to look"
-              className="rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3 py-2 text-[13px] font-semibold text-foreground outline-none focus:border-primary/60"
             >
               {(unit === "week" ? [4, 8, 12, 26] : [3, 6, 12, 24]).map((n) => (
                 <option key={n} value={n}>
                   Last {n} {unit === "week" ? "weeks" : "months"}
                 </option>
               ))}
-            </select>
-            <Button onClick={exportCsv}>Export CSV</Button>
-            <Button variant="primary" onClick={() => setDraft(blankDraft(exp.categories))}>
-              <Plus className="h-3.5 w-3.5" /> Add expense
-            </Button>
-          </div>
+            </Select>
+            <div className="ml-auto flex items-center gap-2 sm:ml-0">
+              <Button size="sm" onClick={exportCsv} aria-label="Export expenses as CSV">
+                <Download className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Export CSV</span>
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => setDraft(blankDraft(exp.categories))}>
+                <Plus className="h-3.5 w-3.5" /> Add expense
+              </Button>
+            </div>
+          </>
         }
       />
 
-      <AnimatePresence>{ok && <SuccessNote>{ok}</SuccessNote>}</AnimatePresence>
+      <AnimatePresence>
+        {ok && (
+          <div className="mb-3">
+            <SuccessNote>{ok}</SuccessNote>
+          </div>
+        )}
+      </AnimatePresence>
       {error && (
-        <div className="mb-4">
+        <div className="mb-3">
           <ErrorNote>{error}</ErrorNote>
         </div>
       )}
 
       {fin.outside.count > 0 && (
-        <div className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
+        <div className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[var(--line-2)] bg-[var(--card)] px-4 py-2.5 text-[12.5px] text-muted-foreground">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
             {fin.outside.count} expense{fin.outside.count === 1 ? "" : "s"} totalling{" "}
-            <span className="font-semibold text-foreground">{money(fin.outside.amount)}</span> fall
-            outside this period and aren't counted above. Widen the range to include them.
+            <span className="tnum font-medium text-foreground">{money(fin.outside.amount)}</span> fall
+            outside this period and aren't counted. Widen the range to include them.
           </span>
         </div>
       )}
 
-      {/* ---- The P&L headline ---- */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile
-          index={0}
+      {/* Row 1: the P&L in four figures, all for the same window as the chart. */}
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <Kpi
           label="Revenue"
           value={money(t.revenue)}
-          hint={`${t.jobs} completed · ${money(t.avgTicket)} avg`}
-          icon={Wallet}
+          foot={`${t.jobs} jobs · ${money(t.avgTicket)} average`}
+          bars={fin.months.map((m) => m.revenue)}
         />
-        <StatTile
-          index={1}
+        <Kpi
           label="Gross profit"
           value={money(t.grossProfit)}
-          hint={t.grossMargin === null ? "no revenue yet" : `${t.grossMargin}% margin · after ${money(t.cogs)} COGS`}
-          icon={TrendingUp}
-          accent
+          tone={t.grossProfit < 0 ? "text-destructive" : undefined}
+          foot={t.grossMargin === null ? "No revenue yet" : `${t.grossMargin}% margin after supplies`}
+          bars={fin.months.map((m) => m.revenue - m.cogs)}
         />
-        <StatTile
-          index={2}
+        <Kpi
           label="Net profit"
           value={money(t.netProfit)}
-          hint={t.netMargin === null ? "no revenue yet" : `${t.netMargin}% margin · after ${money(t.operating)} operating`}
-          icon={Coins}
+          tone={t.netProfit < 0 ? "text-destructive" : undefined}
+          foot={t.netMargin === null ? "No revenue yet" : `${t.netMargin}% margin after running costs`}
+          bars={fin.months.map((m) => m.net)}
         />
-        <StatTile
-          index={3}
+        <Kpi
           label="Total spend"
           value={money(t.totalSpend)}
-          hint={`${t.expenseCount} expense${t.expenseCount === 1 ? "" : "s"} logged`}
-          icon={TrendingDown}
+          foot={`${t.expenseCount} expense${t.expenseCount === 1 ? "" : "s"} logged`}
+          bars={fin.months.map(spendOf)}
         />
       </div>
 
-      {/* ---- Waterfall: how revenue becomes profit ---- */}
-      <GlassCard index={4} className="mt-5 p-6">
-        <p className="text-[15px] font-semibold tracking-tight text-foreground">
-          Where the money goes
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Revenue, less each cost in turn. Equipment sits outside net profit so one big purchase
-          doesn't distort the month.
-        </p>
-
-        {t.revenue === 0 && t.totalSpend === 0 ? (
-          <p className="mt-6 text-[13px] text-muted-foreground">
-            Nothing to show yet. Complete a job or log an expense and this fills in.
-          </p>
-        ) : (
-          <div className="mt-6 space-y-3">
-            <Waterfall label="Revenue" amount={t.revenue} total={Math.max(t.revenue, 1)} tone="revenue" />
-            <Waterfall label="− Cost of goods" amount={t.cogs} total={Math.max(t.revenue, 1)} tone="cogs" />
-            <Waterfall label="= Gross profit" amount={t.grossProfit} total={Math.max(t.revenue, 1)} tone="gross" emphasis />
-            <Waterfall label="− Operating" amount={t.operating} total={Math.max(t.revenue, 1)} tone="operating" />
-            <Waterfall label="= Net profit" amount={t.netProfit} total={Math.max(t.revenue, 1)} tone="net" emphasis />
-            {t.equipment > 0 && (
-              <Waterfall label="Equipment (separate)" amount={t.equipment} total={Math.max(t.revenue, 1)} tone="equipment" />
-            )}
+      {/* Row 2: revenue against spend, and how revenue becomes profit. */}
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <Card className="lg:col-span-2" title={<>Revenue vs spend <Muted>per {periodWord}</Muted></>}>
+          {cur && prev && (
+            <dl className="grid grid-cols-3 divide-x divide-[var(--line-1)] border-b border-[var(--line-1)]">
+              <PeriodFigure label={`${cur.label} revenue`} value={cur.revenue} delta={change(cur.revenue, prev.revenue)} />
+              <PeriodFigure
+                label="Spend"
+                value={spendOf(cur)}
+                delta={change(spendOf(cur), spendOf(prev))}
+                goodWhen="down"
+              />
+              <PeriodFigure label="Net" value={cur.net} delta={change(cur.net, prev.net)} />
+            </dl>
+          )}
+          <div className="px-4 pb-4 pt-4">
+            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <LegendDot className="bg-primary" label="Revenue" />
+              <LegendDot className={TYPE_DOT.cogs} label="Supplies" />
+              <LegendDot className={TYPE_DOT.operating} label="Running costs" />
+              <LegendDot className={TYPE_DOT.equipment} label="Equipment" />
+              {cur && prev && (
+                <span className="ml-auto hidden text-[12px] text-muted-foreground sm:inline">
+                  Figures above: {unit === "week" ? `week of ${cur.label}` : cur.label} so far vs{" "}
+                  {unit === "week" ? `week of ${prev.label}` : prev.label}
+                </span>
+              )}
+            </div>
+            <PnlChart rows={fin.months} peak={peak} unit={unit} />
           </div>
-        )}
-      </GlassCard>
+        </Card>
 
-      {/* ---- Monthly revenue vs cost ---- */}
-      <GlassCard index={5} className="mt-5 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-[15px] font-semibold tracking-tight text-foreground">
-              Revenue vs spend
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Hover a {unit === "week" ? "week" : "month"} for the breakdown
-            </p>
-          </div>
-          <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-            <Legend color="var(--gradient-brand)" gradient label="Revenue" />
-            <Legend color="rgb(251 191 36 / 0.75)" label="COGS" />
-            <Legend color="rgb(56 189 248 / 0.7)" label="Operating" />
-          </div>
-        </div>
-
-        {/* items-stretch so each column gets the container's full height —
-            with items-end the columns size to content and every bar
-            collapses to a sliver. */}
-        <div className="mt-8 flex h-56 items-stretch gap-2">
-          {fin.months.map((m, i) => {
-            const spend = m.cogs + m.operating + m.equipment;
-            return (
-              <div key={m.key} className="group relative flex flex-1 flex-col items-center gap-2">
-                <div className="relative flex w-full flex-1 items-end gap-[3px]">
-                  <motion.div
-                    initial={{ height: 0 }}
-                    animate={{ height: `${(m.revenue / peak) * 100}%` }}
-                    transition={{ delay: 0.05 + i * 0.03, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                    className="w-1/2 rounded-t-md"
-                    style={{
-                      backgroundImage: "var(--gradient-brand)",
-                      minHeight: m.revenue > 0 ? 4 : 2,
-                      opacity: m.revenue > 0 ? 1 : 0.2,
-                    }}
+        <Card title="Where the money goes">
+          {t.revenue === 0 && t.totalSpend === 0 ? (
+            <CardEmpty title="Nothing to show yet" body="Complete a job or log an expense and this fills in." />
+          ) : (
+            <div className="flex flex-1 flex-col px-4 py-2">
+              <Waterfall label="Revenue" amount={t.revenue} total={Math.max(t.revenue, 1)} tone="revenue" />
+              <Waterfall label="Supplies" sign="−" amount={t.cogs} total={Math.max(t.revenue, 1)} tone="cogs" />
+              <Waterfall
+                label="Gross profit"
+                sign="="
+                amount={t.grossProfit}
+                total={Math.max(t.revenue, 1)}
+                tone="gross"
+                emphasis
+                note={t.grossMargin === null ? undefined : `${t.grossMargin}%`}
+              />
+              <Waterfall label="Running costs" sign="−" amount={t.operating} total={Math.max(t.revenue, 1)} tone="operating" />
+              <Waterfall
+                label="Net profit"
+                sign="="
+                amount={t.netProfit}
+                total={Math.max(t.revenue, 1)}
+                tone="net"
+                emphasis
+                note={t.netMargin === null ? undefined : `${t.netMargin}%`}
+              />
+              {t.equipment > 0 && (
+                <div className="border-t border-dashed border-[var(--line-2)]">
+                  <Waterfall
+                    label="Equipment, kept separate"
+                    amount={t.equipment}
+                    total={Math.max(t.revenue, 1)}
+                    tone="equipment"
                   />
-                  <motion.div
-                    initial={{ height: 0 }}
-                    animate={{ height: `${(spend / peak) * 100}%` }}
-                    transition={{ delay: 0.08 + i * 0.03, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-1/2 overflow-hidden rounded-t-md bg-sky-400/70"
-                    style={{ minHeight: spend > 0 ? 4 : 2, opacity: spend > 0 ? 1 : 0.2 }}
-                  >
-                    {spend > 0 && (
-                      <div
-                        className="absolute inset-x-0 bottom-0 bg-amber-400/75"
-                        style={{ height: `${(m.cogs / spend) * 100}%` }}
-                      />
-                    )}
-                  </motion.div>
-
-                  <div className="pointer-events-none absolute -top-1 left-1/2 z-10 hidden -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-lg border border-[var(--line-3)] bg-[var(--card)] px-2.5 py-2 text-[11px] shadow-lg group-hover:block">
-                    <p className="font-semibold text-foreground">
-                      {unit === "week" ? `Week of ${m.label}` : m.label} · {m.jobs} job
-                      {m.jobs === 1 ? "" : "s"}
-                    </p>
-                    <p className="mt-1 text-muted-foreground">Revenue {money(m.revenue)}</p>
-                    <p className="text-muted-foreground">COGS {money(m.cogs)}</p>
-                    <p className="text-muted-foreground">Operating {money(m.operating)}</p>
-                    <p
-                      className={`mt-1 font-semibold ${m.net >= 0 ? "text-emerald-300" : "text-destructive"}`}
-                    >
-                      Net {money(m.net)}
-                    </p>
-                  </div>
                 </div>
-                <span className="text-[10px] font-medium text-muted-foreground">{m.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      </GlassCard>
-
-      <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        {/* ---- Spend by category ---- */}
-        <GlassCard index={6} className="p-6">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">
-            Spend by category
-          </p>
-          {fin.byCategory.length === 0 ? (
-            <p className="mt-4 text-[13px] text-muted-foreground">
-              No expenses logged yet. Add one and this breaks down where the money goes.
-            </p>
-          ) : (
-            <div className="mt-5 space-y-3.5">
-              {fin.byCategory.map((c, i) => (
-                <div key={c.category}>
-                  <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-medium text-foreground">
-                      {c.category}
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${TYPE_STYLE[c.type] ?? ""}`}
-                      >
-                        {TYPE_LABEL[c.type] ?? c.type}
-                      </span>
-                    </span>
-                    <span className="tnum text-[12px] text-muted-foreground">
-                      {money(c.amount)} · {c.share}%
-                    </span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-[var(--fill-2)]">
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${c.share}%` }}
-                      transition={{ delay: 0.1 + i * 0.05, duration: 0.6 }}
-                      className="h-full rounded-full"
-                      style={{ backgroundImage: "var(--gradient-brand)" }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {fin.topVendors.length > 0 && (
-            <>
-              <p className="mt-7 text-[15px] font-semibold tracking-tight text-foreground">
-                Top suppliers
+              )}
+              <p className="mt-auto pb-2 pt-3 text-[12px] leading-relaxed text-muted-foreground">
+                Equipment stays out of net profit, so one big purchase doesn't sink a month.
               </p>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {fin.topVendors.map((v) => (
-                  <span
-                    key={v.vendor}
-                    className="rounded-lg bg-[var(--fill-2)] px-2.5 py-1.5 text-[12px] text-foreground ring-1 ring-inset ring-[var(--line-2)]"
-                  >
-                    {v.vendor}
-                    <span className="tnum ml-1.5 font-semibold text-primary">{money(v.amount)}</span>
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
-        </GlassCard>
-
-        {/* ---- Per-package margin ---- */}
-        <GlassCard index={7} className="p-6">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">
-            Profit by package
-          </p>
-          <p className="mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
-            <Info className="mt-0.5 h-3 w-3 shrink-0" />
-            {fin.hasMaterialCosts
-              ? "Estimated — uses the product cost you set on each package, not recorded expenses."
-              : "Set a product cost per package in Services to see margins here."}
-          </p>
-
-          {fin.byService.length === 0 ? (
-            <p className="mt-4 text-[13px] text-muted-foreground">No completed jobs yet.</p>
-          ) : (
-            <div className="mt-5 space-y-2">
-              {fin.byService.map((s) => (
-                <div
-                  key={s.title}
-                  className="rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-3.5 py-3"
-                >
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-[13px] font-semibold text-foreground">{s.title}</span>
-                    <span className="tnum text-[12px] text-muted-foreground">
-                      {s.jobs} job{s.jobs === 1 ? "" : "s"} · {money(s.avgTicket)} avg
-                    </span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[12px]">
-                    <span className="tnum text-muted-foreground">
-                      Revenue <span className="font-semibold text-foreground">{money(s.revenue)}</span>
-                    </span>
-                    {s.materialCost > 0 && (
-                      <>
-                        <span className="tnum text-muted-foreground">
-                          Cost <span className="font-semibold text-foreground">{money(s.estCost)}</span>
-                        </span>
-                        <span className="tnum text-emerald-300">
-                          Profit <span className="font-semibold">{money(s.estProfit)}</span>
-                          {s.estMargin !== null && ` (${s.estMargin}%)`}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
             </div>
           )}
-
-          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-[var(--line-2)] pt-5">
-            <Mini icon={Landmark} label="Outstanding" value={money(t.outstanding)} />
-            <Mini icon={Boxes} label="Stock value" value={money(t.stockValue)} />
-            <Mini icon={Wrench} label="Equipment" value={money(t.equipment)} />
-          </div>
-        </GlassCard>
+        </Card>
       </div>
 
-      {fin.lowStock.length > 0 && (
-        <GlassCard index={8} className="mt-5 p-5">
-          <p className="flex items-center gap-2 text-[13px] font-semibold text-amber-300">
-            <AlertTriangle className="h-4 w-4" /> Running low
-          </p>
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {fin.lowStock.map((a) => (
-              <span
-                key={a.id}
-                className="rounded-lg bg-amber-400/10 px-2.5 py-1.5 text-[12px] text-amber-200 ring-1 ring-inset ring-amber-400/25"
-              >
-                {a.name}
-                <span className="tnum ml-1.5 font-semibold">
-                  {a.quantity} {a.unit}
-                </span>
-              </span>
-            ))}
-          </div>
-        </GlassCard>
-      )}
+      {/* Row 3: where it goes, what earns, what you hold. */}
+      <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <Card title={<>Spend by category <Muted>{money(t.totalSpend)}</Muted></>}>
+          {fin.byCategory.length === 0 ? (
+            <CardEmpty title="No expenses yet" body="Log what you spend and this shows where the money goes." />
+          ) : (
+            <div className="flex flex-1 flex-col">
+              <ul className="space-y-3 px-4 py-4">
+                {fin.byCategory.map((c) => (
+                  <li key={c.category}>
+                    <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${TYPE_DOT[c.type] ?? TYPE_DOT.equipment}`} />
+                        <span className="truncate text-foreground">{c.category}</span>
+                      </span>
+                      <span className="tnum shrink-0 text-muted-foreground">
+                        <span className="font-medium text-foreground">{money(c.amount)}</span> · {c.share}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--fill-2)]">
+                      <div
+                        className={`h-full rounded-full ${TYPE_DOT[c.type] ?? TYPE_DOT.equipment}`}
+                        style={{ width: `${Math.min(100, c.share)}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {fin.topVendors.length > 0 && (
+                <div className="mt-auto border-t border-[var(--line-1)] px-4 pb-3 pt-3">
+                  <p className="text-[12px] text-muted-foreground">Top suppliers</p>
+                  <ul className="mt-1.5">
+                    {fin.topVendors.map((v) => (
+                      <li key={v.vendor} className="flex items-baseline justify-between gap-3 py-1 text-[13px]">
+                        <span className="truncate text-foreground">{v.vendor}</span>
+                        <span className="tnum shrink-0 font-medium text-foreground">{money(v.amount)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
 
-      {/* ---- Expense ledger ---- */}
-      <GlassCard index={9} className="mt-5 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">
-            Expenses
-            <span className="ml-2 text-[12px] font-normal text-muted-foreground">
-              {exp.expenses.length} record{exp.expenses.length === 1 ? "" : "s"} · {money(exp.total)}
-            </span>
-          </p>
+        <Card title="Profit by package" action={<HeadLink to="/admin/services">Packages</HeadLink>}>
+          {fin.byService.length === 0 ? (
+            <CardEmpty title="No completed jobs yet" body="Finished jobs show here with what each package earns." />
+          ) : (
+            <div className="flex flex-1 flex-col">
+              <ul className="divide-y divide-[var(--line-1)]">
+                {fin.byService.map((s) => (
+                  <li key={s.title} className="flex items-center gap-3 px-4 py-3">
+                    <span
+                      aria-hidden
+                      className="h-8 w-[3px] shrink-0 rounded-full"
+                      style={{ background: jobColor({ serviceId: "", serviceTitle: s.title }) }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-medium text-foreground">{s.title}</p>
+                      <p className="tnum truncate text-[12px] text-muted-foreground">
+                        {s.jobs} job{s.jobs === 1 ? "" : "s"} · {money(s.avgTicket)} avg
+                        {s.materialCost > 0 && ` · ${money(s.estCost)} cost`}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="tnum text-[13.5px] font-medium text-foreground">{money(s.revenue)}</p>
+                      {s.materialCost > 0 && (
+                        <p className="tnum text-[12px] text-[var(--success)]">
+                          {money(s.estProfit)}
+                          {s.estMargin !== null && ` · ${s.estMargin}%`}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-auto flex items-start gap-1.5 border-t border-[var(--line-1)] px-4 py-3 text-[12px] leading-relaxed text-muted-foreground">
+                <Info className="mt-[2px] h-3 w-3 shrink-0" />
+                {fin.hasMaterialCosts
+                  ? "Profit is estimated from the product cost set on each package, not from logged expenses."
+                  : "Set a product cost on each package in Services to see profit per package."}
+              </p>
+            </div>
+          )}
+        </Card>
+
+        <Card title="Cash and stock" action={<HeadLink to="/admin/assets">Inventory</HeadLink>}>
+          <div className="flex flex-1 flex-col">
+            <ul className="divide-y divide-[var(--line-1)]">
+              <CashRow icon={Landmark} label="Outstanding" sub="Owed on jobs not yet paid" value={money(t.outstanding)} />
+              <CashRow icon={Boxes} label="Stock value" sub="Consumables on the shelf, at cost" value={money(t.stockValue)} />
+              <CashRow icon={Wrench} label="Equipment" sub={`Bought in the ${span}`} value={money(t.equipment)} />
+            </ul>
+            {fin.lowStock.length > 0 && (
+              <div className="mt-auto border-t border-[var(--line-1)] px-4 py-3">
+                <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--warning)]">
+                  <AlertTriangle className="h-3.5 w-3.5" /> Running low
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {fin.lowStock.map((a) => (
+                    <Badge key={a.id} tone="warning" variant="soft">
+                      {a.name}
+                      <span className="tnum opacity-75">
+                        {a.quantity} {a.unit}
+                      </span>
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+      </div>
+
+      {/* Row 4: the ledger. */}
+      <Card
+        className="mt-3"
+        title={
+          <>
+            Expenses <Muted>{exp.expenses.length} · {money(exp.total)}</Muted>
+          </>
+        }
+        action={
           <Button size="sm" onClick={() => setDraft(blankDraft(exp.categories))}>
             <Plus className="h-3.5 w-3.5" /> Add
           </Button>
-        </div>
-
+        }
+      >
         {exp.expenses.length === 0 ? (
-          <p className="mt-5 text-[13px] text-muted-foreground">
-            Nothing logged yet. Add what you spend on chemicals, pads, fuel and insurance and the
-            profit figures above become real.
-          </p>
+          <CardEmpty
+            title="Nothing logged yet"
+            body="Add what you spend on chemicals, pads, fuel and insurance and the profit figures become real."
+          />
         ) : (
-          <div className="mt-4 space-y-1.5">
-            <AnimatePresence initial={false}>
-              {exp.expenses.map((e, i) => (
-                <motion.div
-                  key={e.id}
-                  layout
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i * 0.02, 0.2) } }}
-                  exit={{ opacity: 0, scale: 0.99 }}
-                  className="group flex flex-wrap items-center gap-3 rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-3.5 py-2.5"
-                >
-                  <span className="tnum w-[86px] shrink-0 text-[11.5px] text-muted-foreground">
-                    {prettyDate(e.date)}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
-                    {e.description}
-                    {e.assetName && (
-                      <span className="ml-1.5 text-[11px] text-muted-foreground">
-                        · {e.assetName}
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[11.5px] text-muted-foreground">{e.category}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${TYPE_STYLE[e.type] ?? ""}`}
+          <>
+            {/* Desktop and tablet: a dense table. */}
+            <div className="hidden overflow-x-auto sm:block">
+              <table className="w-full min-w-[640px] text-[13.5px]">
+                <thead>
+                  <tr className="border-b border-[var(--line-1)] bg-[var(--fill-1)] text-left text-[12.5px] text-muted-foreground">
+                    <th className="w-[120px] px-4 py-2 font-normal">Date</th>
+                    <th className="px-4 py-2 font-normal">Description</th>
+                    <th className="px-4 py-2 font-normal">Category</th>
+                    <th className="px-4 py-2 font-normal">Type</th>
+                    <th className="px-4 py-2 text-right font-normal">Amount</th>
+                    <th className="w-12 px-2 py-2">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <AnimatePresence initial={false}>
+                    {exp.expenses.map((e) => (
+                      <motion.tr
+                        key={e.id}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="border-b border-[var(--line-1)] last:border-0 hover:bg-[var(--fill-1)]"
+                      >
+                        <td className="tnum whitespace-nowrap px-4 py-2.5 text-muted-foreground">{prettyDate(e.date)}</td>
+                        <td className="max-w-[320px] px-4 py-2.5">
+                          <p className="truncate font-medium text-foreground">{e.description}</p>
+                          {(e.vendor || e.assetName) && (
+                            <p className="truncate text-[12px] text-muted-foreground">
+                              {[e.vendor, e.assetName].filter(Boolean).join(" · ")}
+                            </p>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2.5 text-muted-foreground">{e.category}</td>
+                        <td className="px-4 py-2.5">
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[var(--fill-2)] px-1.5 py-0.5 text-[12px] font-medium text-foreground">
+                            <span className={`h-1.5 w-1.5 rounded-full ${TYPE_DOT[e.type] ?? TYPE_DOT.equipment}`} />
+                            {TYPE_LABEL[e.type] ?? e.type}
+                          </span>
+                        </td>
+                        <td className="tnum whitespace-nowrap px-4 py-2.5 text-right font-medium text-foreground">
+                          {money(e.amount)}
+                        </td>
+                        <td className="px-2 py-2.5 text-right">
+                          <IconButton
+                            size="sm"
+                            label={`Delete ${e.description}`}
+                            onClick={() => del(e.id)}
+                            className="hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </IconButton>
+                        </td>
+                      </motion.tr>
+                    ))}
+                  </AnimatePresence>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Phones: one row per expense, amount on the right. */}
+            <ul className="divide-y divide-[var(--line-1)] sm:hidden">
+              <AnimatePresence initial={false}>
+                {exp.expenses.map((e) => (
+                  <motion.li
+                    key={e.id}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="flex items-center gap-3 py-3 pl-4 pr-2"
                   >
-                    {TYPE_LABEL[e.type] ?? e.type}
-                  </span>
-                  <span className="tnum text-[13px] font-bold text-foreground">
-                    {money(e.amount)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => del(e.id)}
-                    aria-label={`Delete ${e.description}`}
-                    className="rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-medium text-foreground">{e.description}</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-muted-foreground">
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TYPE_DOT[e.type] ?? TYPE_DOT.equipment}`} />
+                        {prettyDate(e.date)} · {e.category}
+                        {e.assetName && ` · ${e.assetName}`}
+                      </p>
+                    </div>
+                    <span className="tnum shrink-0 text-[14px] font-medium text-foreground">{money(e.amount)}</span>
+                    <IconButton label={`Delete ${e.description}`} onClick={() => del(e.id)}>
+                      <Trash2 className="h-4 w-4" />
+                    </IconButton>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ul>
+          </>
         )}
-      </GlassCard>
+      </Card>
 
       {/* ---- Add / edit expense ---- */}
       <EditorModal
@@ -617,6 +653,16 @@ function Finance() {
       >
         {draft && (
           <>
+            <Field label="Description">
+              <input
+                className={inputCls}
+                value={draft.description}
+                maxLength={200}
+                placeholder="Ceramic sealant, 5L"
+                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+              />
+            </Field>
+
             <FieldRow>
               <Field label="Date">
                 <input
@@ -631,7 +677,7 @@ function Finance() {
                   type="number"
                   min={0}
                   step="0.01"
-                  className={inputCls}
+                  className={`${inputCls} tnum disabled:opacity-60`}
                   value={derivedAmount !== null ? derivedAmount : (draft.amount || "")}
                   disabled={derivedAmount !== null}
                   onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })}
@@ -639,20 +685,9 @@ function Finance() {
               </Field>
             </FieldRow>
 
-            <Field label="Description">
-              <input
-                className={inputCls}
-                value={draft.description}
-                maxLength={200}
-                placeholder="Ceramic sealant, 5L"
-                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-              />
-            </Field>
-
             <FieldRow>
               <Field label="Category">
-                <select
-                  className={inputCls}
+                <Select
                   value={draft.category}
                   onChange={(e) => setDraft({ ...draft, category: e.target.value })}
                 >
@@ -661,7 +696,7 @@ function Finance() {
                       {c}
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
               <Field
                 label="Counts as"
@@ -673,15 +708,14 @@ function Finance() {
                       : "Kept out of net profit"
                 }
               >
-                <select
-                  className={inputCls}
+                <Select
                   value={draft.type}
                   onChange={(e) => setDraft({ ...draft, type: e.target.value as Draft["type"] })}
                 >
                   <option value="cogs">Cost of goods (supplies used on jobs)</option>
                   <option value="operating">Operating cost (running the business)</option>
                   <option value="equipment">Equipment (durable purchase)</option>
-                </select>
+                </Select>
               </Field>
             </FieldRow>
 
@@ -691,7 +725,7 @@ function Finance() {
                   type="number"
                   min={0}
                   step="0.01"
-                  className={inputCls}
+                  className={`${inputCls} tnum`}
                   value={draft.quantity}
                   onChange={(e) => setDraft({ ...draft, quantity: e.target.value })}
                 />
@@ -701,7 +735,7 @@ function Finance() {
                   type="number"
                   min={0}
                   step="0.01"
-                  className={inputCls}
+                  className={`${inputCls} tnum`}
                   value={draft.unitCost}
                   onChange={(e) => setDraft({ ...draft, unitCost: e.target.value })}
                 />
@@ -730,8 +764,7 @@ function Finance() {
 
             {exp.assets.length > 0 && (
               <Field label="Link to an inventory item" hint="Optional — lets you add the stock at the same time">
-                <select
-                  className={inputCls}
+                <Select
                   value={draft.assetId}
                   onChange={(e) => setDraft({ ...draft, assetId: e.target.value })}
                 >
@@ -741,21 +774,21 @@ function Finance() {
                       {a.name} ({a.kind})
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
             )}
 
             {draft.assetId && (
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3.5 py-3">
+              <label className="flex cursor-pointer items-start gap-3 rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] px-3.5 py-3 transition-colors hover:bg-[var(--panel)]">
                 <input
                   type="checkbox"
                   checked={draft.restock}
                   onChange={(e) => setDraft({ ...draft, restock: e.target.checked })}
                   className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
                 />
-                <span className="text-[12.5px] text-foreground">
+                <span className="text-[13px] font-medium text-foreground">
                   Add {draft.quantity || "0"} to stock
-                  <span className="block text-[11px] text-muted-foreground">
+                  <span className="mt-0.5 block text-[12px] font-normal text-muted-foreground">
                     Raises the item's quantity by the amount above.
                   </span>
                 </span>
@@ -768,87 +801,234 @@ function Finance() {
   );
 }
 
+/** One figure in the "this period so far" strip along the top of the chart card. */
+function PeriodFigure({
+  label,
+  value,
+  delta,
+  goodWhen = "up",
+}: {
+  label: string;
+  value: number;
+  delta: number | null;
+  goodWhen?: "up" | "down";
+}) {
+  return (
+    <div className="min-w-0 px-4 py-3">
+      <dt className="truncate text-[12px] text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="tnum text-[16px] font-medium tracking-[-0.02em] text-foreground sm:text-[18px]">
+          {money(value)}
+        </span>
+        {delta !== null && <Delta value={delta} goodWhen={goodWhen} />}
+      </dd>
+    </div>
+  );
+}
+
+/**
+ * Revenue beside stacked spend for each period. Spend stacks COGS at the
+ * base, then operating, then equipment, so the colour that matters most for
+ * gross profit sits on the baseline where it's easiest to compare.
+ *
+ * Same frame (axis, gridlines, tooltip) as the Dashboard's RevenueChart, so
+ * every chart in the admin reads the same way.
+ */
+function PnlChart({
+  rows,
+  peak,
+  unit,
+}: {
+  rows: Finance["months"];
+  peak: number;
+  unit: "week" | "month";
+}) {
+  const [hover, setHover] = useState<number | null>(null);
+  const height = 248;
+  const plot = height - 22;
+  const { max, ticks } = niceScale(peak);
+
+  const active = hover !== null ? rows[hover] : null;
+  const anchor = hover !== null ? tooltipAnchor(hover, rows.length) : null;
+  const activeTop = active
+    ? Math.max(active.revenue, active.cogs + active.operating + active.equipment) / max
+    : 0;
+
+  return (
+    <ChartFrame ticks={ticks} max={max} height={height}>
+      <AnimatePresence>
+        {active && anchor && (
+          <ChartTooltip
+            key="tip"
+            title={`${unit === "week" ? `Week of ${active.label}` : active.label} · ${active.jobs} job${active.jobs === 1 ? "" : "s"}`}
+            left={anchor.left}
+            x={anchor.x}
+            bottom={22 + activeTop * plot + 10}
+            rows={[
+              { dot: "bg-primary", label: "Revenue", value: money(active.revenue) },
+              { dot: TYPE_DOT.cogs, label: "COGS", value: money(active.cogs) },
+              { dot: TYPE_DOT.operating, label: "Operating", value: money(active.operating) },
+              ...(active.equipment > 0
+                ? [{ dot: TYPE_DOT.equipment, label: "Equipment", value: money(active.equipment) }]
+                : []),
+              {
+                label: "Net",
+                value: money(active.net),
+                strong: true,
+                tone: active.net >= 0 ? "text-[var(--success)]" : "text-destructive",
+              },
+            ]}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* items-stretch so each column gets the container's full height —
+          with items-end the columns size to content and every bar
+          collapses to a sliver. */}
+      <div className="relative flex h-full items-stretch">
+        {rows.map((m, i) => {
+          const spend = m.cogs + m.operating + m.equipment;
+          const dim = hover !== null && hover !== i;
+          return (
+            <div
+              key={m.key}
+              className="relative flex flex-1 flex-col items-center"
+              onMouseEnter={() => setHover(i)}
+              onMouseLeave={() => setHover(null)}
+            >
+              <div
+                className={`pointer-events-none absolute inset-x-[6%] top-0 rounded-[6px] bg-[var(--fill-1)] transition-opacity duration-150 ${
+                  hover === i ? "opacity-100" : "opacity-0"
+                }`}
+                style={{ height: plot }}
+              />
+              <div
+                className="relative flex w-full items-end justify-center gap-[3px] px-[14%]"
+                style={{ height: plot, opacity: dim ? 0.45 : 1 }}
+              >
+                <div
+                  className={`w-full max-w-[22px] rounded-t-[4px] transition-[height] duration-500 ease-out ${
+                    m.revenue > 0 ? "bg-primary" : "bg-[var(--fill-3)]"
+                  }`}
+                  style={{ height: `${(m.revenue / max) * 100}%`, minHeight: 2 }}
+                />
+                {/* Spend: segments stack from the bottom (flex-col-reverse). */}
+                <div
+                  className={`flex w-full max-w-[22px] flex-col-reverse overflow-hidden rounded-t-[4px] transition-[height] duration-500 ease-out ${
+                    spend > 0 ? "" : "bg-[var(--fill-3)]"
+                  }`}
+                  style={{ height: `${(spend / max) * 100}%`, minHeight: 2 }}
+                >
+                  {spend > 0 && (
+                    <>
+                      <div className={TYPE_DOT.cogs} style={{ height: `${(m.cogs / spend) * 100}%` }} />
+                      <div className={TYPE_DOT.operating} style={{ height: `${(m.operating / spend) * 100}%` }} />
+                      <div className={TYPE_DOT.equipment} style={{ height: `${(m.equipment / spend) * 100}%` }} />
+                    </>
+                  )}
+                </div>
+              </div>
+              <span
+                className={`mt-auto whitespace-nowrap text-[10.5px] leading-none transition-colors ${
+                  hover === i ? "text-foreground" : "text-muted-foreground"
+                } ${labelVisibility(i, rows.length)}`}
+              >
+                {m.label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </ChartFrame>
+  );
+}
+
 function Waterfall({
   label,
+  sign,
   amount,
   total,
   tone,
   emphasis = false,
+  note,
 }: {
   label: string;
+  /** "−" or "=" before the label, so the statement reads as arithmetic. */
+  sign?: string;
   amount: number;
   total: number;
   tone: string;
   emphasis?: boolean;
+  /** Small figure beside the amount, e.g. the margin. */
+  note?: string;
 }) {
   const tones: Record<string, string> = {
-    revenue: "var(--gradient-brand)",
-    cogs: "linear-gradient(90deg, rgb(251 191 36 / 0.85), rgb(251 191 36 / 0.55))",
-    gross: "linear-gradient(90deg, rgb(52 211 153 / 0.9), rgb(52 211 153 / 0.5))",
-    operating: "linear-gradient(90deg, rgb(56 189 248 / 0.85), rgb(56 189 248 / 0.5))",
-    net: "linear-gradient(90deg, rgb(52 211 153 / 0.95), rgb(45 212 191 / 0.6))",
-    equipment: "linear-gradient(90deg, rgb(167 139 250 / 0.85), rgb(167 139 250 / 0.5))",
+    revenue: "bg-primary",
+    cogs: "bg-[var(--viz-amber)]",
+    gross: "bg-[var(--viz-green)]",
+    operating: "bg-[var(--viz-sky)]",
+    net: "bg-[var(--viz-green)]",
+    equipment: "bg-[var(--viz-grey)]",
   };
   const width = Math.min(100, Math.abs(amount / total) * 100);
   const negative = amount < 0;
 
   return (
-    <div>
+    <div className={`py-2.5 ${emphasis ? "border-t border-[var(--line-1)]" : ""}`}>
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
         <span
-          className={`text-[13px] ${emphasis ? "font-bold text-foreground" : "font-medium text-muted-foreground"}`}
-        >
-          {label}
-        </span>
-        <span
-          className={`tnum text-[13px] font-bold ${
-            negative ? "text-destructive" : emphasis ? "text-emerald-300" : "text-foreground"
+          className={`flex items-baseline gap-1.5 text-[13px] ${
+            emphasis ? "font-semibold text-foreground" : "text-muted-foreground"
           }`}
         >
-          {money(amount)}
+          {/* Always rendered, so labels line up whether or not they carry a sign. */}
+          <span className="tnum w-3 shrink-0 text-muted-foreground">{sign ?? ""}</span>
+          {label}
+        </span>
+        <span className="flex items-baseline gap-2">
+          {note && <span className="tnum text-[11.5px] text-muted-foreground">{note}</span>}
+          <span
+            className={`tnum text-[13px] ${emphasis ? "font-semibold" : "font-medium"} ${
+              negative ? "text-destructive" : "text-foreground"
+            }`}
+          >
+            {money(amount)}
+          </span>
         </span>
       </div>
-      <div className="h-2.5 overflow-hidden rounded-full bg-[var(--fill-2)]">
-        <motion.div
-          initial={{ width: 0 }}
-          animate={{ width: `${width}%` }}
-          transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
-          className="h-full rounded-full"
-          style={{ backgroundImage: negative ? "linear-gradient(90deg, rgb(248 113 113 / 0.9), rgb(248 113 113 / 0.5))" : tones[tone] }}
+      <div className={`overflow-hidden rounded-full bg-[var(--fill-2)] ${emphasis ? "h-2" : "h-1.5"}`}>
+        <div
+          className={`h-full rounded-full transition-[width] duration-500 ease-out ${
+            negative ? "bg-destructive" : tones[tone]
+          }`}
+          style={{ width: `${width}%` }}
         />
       </div>
     </div>
   );
 }
 
-function Legend({ color, label, gradient = false }: { color: string; label: string; gradient?: boolean }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      <span
-        className="h-2 w-2 rounded-sm"
-        style={gradient ? { backgroundImage: color } : { backgroundColor: color }}
-      />
-      {label}
-    </span>
-  );
-}
-
-function Mini({
+function CashRow({
   icon: Icon,
   label,
+  sub,
   value,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
+  sub: string;
   value: string;
 }) {
   return (
-    <div>
-      <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <Icon className="h-3 w-3" />
-        {label}
-      </p>
-      <p className="tnum mt-0.5 text-[16px] font-bold text-foreground">{value}</p>
-    </div>
+    <li className="flex items-center gap-3 px-4 py-3">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--fill-2)] text-muted-foreground">
+        <Icon className="h-4 w-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[13.5px] font-medium text-foreground">{label}</p>
+        <p className="truncate text-[12px] text-muted-foreground">{sub}</p>
+      </div>
+      <span className="tnum shrink-0 text-[15px] font-medium tracking-[-0.02em] text-foreground">{value}</span>
+    </li>
   );
 }

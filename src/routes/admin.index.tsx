@@ -1,51 +1,56 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
-import { motion } from "motion/react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  ArrowUpRight,
-  CalendarCheck,
-  RefreshCw,
-  CalendarClock,
+  CalendarDays,
+  CalendarX2,
+  Camera,
   CheckCircle2,
-  DollarSign,
-  Sparkles,
-  TrendingUp,
-  Users,
+  ChevronRight,
+  MapPin,
+  Plus,
+  Store,
+  Wallet,
 } from "lucide-react";
 
-import { getDashboard, getIntegrations, testGoogleConnection } from "@/lib/api/admin.functions";
+import { getDashboard, getIntegrations } from "@/lib/api/admin.functions";
 import { TabBar } from "@/components/admin/TabBar";
-import {
-  ChartModeToggle,
-  RevenueChart,
-  type ChartMode,
-} from "@/components/admin/RevenueChart";
-import {
-  Button,
-  EmptyState,
-  ErrorNote,
-  GlassCard,
-  PageHeader,
-  Spinner,
-  StatTile,
-  StatusPill,
-  money,
-  prettyDate,
-  time12h,
-} from "@/components/admin/ui";
+import { ChartModeToggle, RevenueChart, type ChartMode } from "@/components/admin/RevenueChart";
+import { NewAppointmentDialog } from "@/components/admin/NewAppointmentDialog";
+import { PACKAGE_LAYERS, jobColor, packageOf, vehicleLine } from "@/components/admin/calendar/model";
+import { Button, ErrorNote, Spinner, money, prettyDate, time12h } from "@/components/admin/ui";
+import { Card, CardEmpty, Donut, FootStat, HeadLink, Kpi, Muted } from "@/components/admin/dash";
 
 export const Route = createFileRoute("/admin/")({
   component: Dashboard,
 });
 
 type Data = Awaited<ReturnType<typeof getDashboard>>;
+type Job = Data["today"][number];
+
+// --------------------------------------------------------------------------
+// The dashboard (rebuilt 2026-12).
+//
+// Composed the way the reference dashboards are (Billables home, BoardUI
+// dashboard, Panelo overview), not as a pile of widgets:
+//
+//   row 1  four identical KPI cards: figure, change, mini chart
+//   row 2  the main chart (2/3) + what sells, as a donut (1/3)
+//   row 3  three equal list cards: today, next 7 days, needs attention
+//   row 4  the upcoming jobs table
+//
+// Every block is the same card shell (`Card`): white, hairline border, a 44px
+// header with the title left and a "View" link right. No cards inside cards.
+// --------------------------------------------------------------------------
 
 function Dashboard() {
+  const navigate = useNavigate();
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unit, setUnit] = useState<"week" | "month">("month");
   const [count, setCount] = useState(6);
   const [chartMode, setChartMode] = useState<ChartMode>("bars");
+  const [creating, setCreating] = useState(false);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,183 +60,60 @@ function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [unit, count]);
+  }, [unit, count, reload]);
 
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!data) return <Spinner label="Loading dashboard…" />;
 
-  const { stats, today, upcoming, months, byService } = data;
-  const hasBooked = months.some((m) => m.booked > 0);
+  const { stats, today, upcoming, months, byService, week, extra } = data;
+  const later = upcoming.filter((b) => b.date !== extra.today);
 
-  // Month-on-month pace. Both figures come from the server as real calendar
-  // months, never from the chart buckets — the chart can be showing weeks,
-  // and it may extend past today for future-dated work, so reading it
-  // positionally gave the wrong answer in both cases.
-  const thisMonthRevenue = stats.revenueThisMonth;
-  const lastMonthRevenue = stats.revenueLastMonth;
-  const pacePercent =
-    lastMonthRevenue > 0
-      ? Math.round((thisMonthRevenue / lastMonthRevenue) * 100)
-      : thisMonthRevenue > 0
-        ? 100
-        : 0;
-
-  // A plain-English read, chosen from what's actually true right now rather
-  // than a generic greeting.
-  const { headline, subline } = (() => {
-    if (stats.todayCount > 0) {
-      return {
-        headline: `${stats.todayCount} ${stats.todayCount === 1 ? "job" : "jobs"} on today.`,
-        subline:
-          stats.upcomingCount > 0
-            ? `${stats.upcomingCount} more booked after that, worth ${money(stats.pipeline)}.`
-            : "Nothing else booked yet this week.",
-      };
-    }
-    if (lastMonthRevenue > 0 && thisMonthRevenue > lastMonthRevenue) {
-      return {
-        headline: `You're ahead of last month by ${money(thisMonthRevenue - lastMonthRevenue)}.`,
-        subline: `${money(thisMonthRevenue)} earned so far, with ${money(stats.pipeline)} still booked in.`,
-      };
-    }
-    if (stats.upcomingCount > 0) {
-      return {
-        headline: `${stats.upcomingCount} ${stats.upcomingCount === 1 ? "job" : "jobs"} booked in.`,
-        subline: `That's ${money(stats.pipeline)} of work waiting, and ${money(stats.revenueThisMonth)} earned this month.`,
-      };
-    }
-    // Nothing upcoming — but "no jobs booked yet" would be a lie if work has
-    // already been completed, so lead with that instead.
-    if (stats.completedAllTime > 0) {
-      return {
-        headline: "Nothing booked in right now.",
-        subline: `${stats.completedAllTime} job${stats.completedAllTime === 1 ? "" : "s"} completed so far${
-          stats.aheadRevenue > 0 ? `, including ${money(stats.aheadRevenue)} dated next month` : ""
-        }.`,
-      };
-    }
-    return {
-      headline: "No jobs booked yet.",
-      subline: "Bookings from the site land here automatically, the moment someone books.",
-    };
-  })();
+  // Month-on-month changes, null when there's nothing to compare with.
+  const change = (now: number | null, before: number | null) =>
+    now !== null && before ? ((now - before) / before) * 100 : null;
 
   return (
     <>
-      <PageHeader
-        title="Dashboard"
-        subtitle="How the shop is doing right now."
-        actions={
-          <Link
-            to="/admin/appointments"
-            className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
-            style={{ backgroundImage: "var(--gradient-brand)" }}
-          >
-            All appointments <ArrowUpRight className="h-4 w-4" />
-          </Link>
-        }
-      />
+      <Header onNew={() => setCreating(true)} />
 
-      {/* Hero row: a plain-English read on the month, and how it compares. */}
-      <div className="mb-5 grid gap-5 lg:grid-cols-[1.6fr_1fr]">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="relative overflow-hidden rounded-2xl p-6 text-primary-foreground"
-          style={{ backgroundImage: "var(--gradient-brand)" }}
-        >
-          {/* Decorative wash. `clip` not `hidden` — see styles.css. */}
-          <div className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-white/20 blur-[70px]" />
-          <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/15 px-2.5 py-1.5 text-[11px] font-semibold backdrop-blur-sm">
-            <Sparkles className="h-3.5 w-3.5" /> This month
-          </span>
-          <p className="mt-5 max-w-md text-[22px] font-bold leading-snug tracking-tight">
-            {headline}
-          </p>
-          <p className="mt-2 max-w-md text-[13px] leading-relaxed opacity-85">{subline}</p>
-          <Link
-            to="/admin/finance"
-            className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-black/20 px-3.5 py-2 text-[12.5px] font-semibold backdrop-blur-sm transition hover:bg-black/30"
-          >
-            See the numbers <ArrowUpRight className="h-3.5 w-3.5" />
-          </Link>
-        </motion.div>
-
-        <GlassCard index={1} className="flex flex-col items-center justify-center p-6">
-          <p className="self-start text-[15px] font-semibold tracking-tight text-foreground">
-            Against last month
-          </p>
-          <Gauge percent={pacePercent} />
-          <div className="mt-4 flex w-full items-center justify-between text-[11.5px]">
-            <span className="flex items-center gap-1.5 text-muted-foreground">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundImage: "var(--gradient-brand)" }}
-              />
-              This month {money(thisMonthRevenue)}
-            </span>
-            <span className="flex items-center gap-1.5 text-muted-foreground">
-              <span className="h-2 w-2 rounded-full bg-[var(--fill-3)]" />
-              Last {money(lastMonthRevenue)}
-            </span>
-          </div>
-        </GlassCard>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile
-          index={0}
-          label="Today"
-          value={stats.todayCount}
-          hint={stats.todayCount === 1 ? "job booked" : "jobs booked"}
-          icon={CalendarCheck}
-          accent
-        />
-        <StatTile
-          index={1}
-          label="Upcoming"
-          value={stats.upcomingCount}
-          hint={`${money(stats.pipeline)} in the pipeline`}
-          icon={CalendarClock}
-        />
-        <StatTile
-          index={2}
+      {/* Row 1: KPIs. */}
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <Kpi
           label="Revenue this month"
           value={money(stats.revenueThisMonth)}
-          hint={
-            // Revenue is counted by the job's own date, so a completed job
-            // dated next month isn't "this month" — say so, rather than
-            // leaving someone staring at $0 after finishing a job.
-            stats.aheadRevenue > 0
-              ? `+ ${money(stats.aheadRevenue)} completed, dated next month`
-              : "from completed jobs"
-          }
-          icon={DollarSign}
+          delta={change(stats.revenueThisMonth, stats.revenueLastMonth)}
+          foot="vs last month"
+          bars={months.map((m) => m.revenue)}
         />
-        <StatTile
-          index={3}
-          label="Customers"
-          value={stats.totalClients}
-          hint={`${stats.completedAllTime} details completed`}
-          icon={Users}
+        <Kpi
+          label="Booked ahead"
+          value={money(stats.pipeline)}
+          foot={`${stats.upcomingCount} confirmed ${stats.upcomingCount === 1 ? "job" : "jobs"}`}
+          bars={week.map((d) => d.value)}
+        />
+        <Kpi
+          label="Jobs done this month"
+          value={String(extra.jobsThisMonth)}
+          delta={change(extra.jobsThisMonth, extra.jobsLastMonth)}
+          foot="vs last month"
+          bars={months.map((m) => m.jobs)}
+        />
+        <Kpi
+          label="Average job"
+          value={extra.avgTicket === null ? "—" : money(extra.avgTicket)}
+          delta={change(extra.avgTicket, extra.avgLastMonth)}
+          foot={stats.tipsThisMonth ? `${money(stats.tipsThisMonth)} in tips` : "vs last month"}
+          bars={months.map((m) => (m.jobs ? m.revenue / m.jobs : 0))}
         />
       </div>
 
-      <CalendarStatusCard />
-
-      <div className="mt-6 grid gap-5 lg:grid-cols-3">
-        {/* Revenue chart */}
-        <GlassCard index={4} className="p-4 sm:p-6 lg:col-span-2">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-[15px] font-semibold tracking-tight text-foreground">Revenue</p>
-              <p className="text-xs text-muted-foreground">
-                Completed jobs, last {count} {unit === "week" ? "weeks" : "months"}
-                {hasBooked && " · dashed is booked but not done"}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+      {/* Row 2: revenue over time, and what it's made of. */}
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <Card
+          className="lg:col-span-2"
+          title="Revenue"
+          action={
+            <div className="flex items-center gap-2">
               <TabBar
                 layoutId="dash-unit"
                 size="sm"
@@ -246,11 +128,13 @@ function Dashboard() {
                   { value: "month" as const, label: "Monthly" },
                 ]}
               />
-              <ChartModeToggle mode={chartMode} onChange={setChartMode} />
+              <span className="hidden sm:block">
+                <ChartModeToggle mode={chartMode} onChange={setChartMode} />
+              </span>
             </div>
-          </div>
-
-          <div className="mt-7">
+          }
+        >
+          <div className="px-4 pb-4 pt-5">
             <RevenueChart
               data={months.map((m) => ({
                 key: m.month,
@@ -265,303 +149,394 @@ function Dashboard() {
               mode={chartMode}
             />
           </div>
-
-          {months.every((m) => m.revenue === 0) && (
-            <p className="mt-4 text-center text-xs text-muted-foreground">
-              No completed jobs in this range — mark an appointment complete and it'll show up here.
-            </p>
-          )}
-        </GlassCard>
-
-        {/* Package mix */}
-        <GlassCard index={5} className="p-6">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">Package mix</p>
-          <p className="text-xs text-muted-foreground">Which services sell</p>
-
-          <div className="mt-5 space-y-4">
-            {byService.length === 0 && (
-              <p className="text-sm text-muted-foreground">Nothing booked yet.</p>
-            )}
-            {byService.map((s, i) => {
-              const max = Math.max(...byService.map((x) => x.revenue), 1);
-              return (
-                <div key={s.title}>
-                  <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-medium text-foreground">{s.title}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {s.count} · {money(s.revenue)}
-                    </span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-secondary">
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${(s.revenue / max) * 100}%` }}
-                      transition={{ delay: 0.25 + i * 0.08, duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-                      className="h-full rounded-full"
-                      style={{ backgroundImage: "var(--gradient-brand)" }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </GlassCard>
+        </Card>
+        <MixCard byService={byService} extra={extra} />
       </div>
 
-      <div className="mt-6 grid gap-5 lg:grid-cols-2">
-        <GlassCard index={6} className="p-6">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">Today's schedule</p>
-          {today.length === 0 ? (
-            <p className="mt-4 text-sm text-muted-foreground">Nothing booked today.</p>
-          ) : (
-            <ul className="mt-4 space-y-2.5">
-              {today.map((b, i) => (
-                <motion.li
-                  key={b.id}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0, transition: { delay: i * 0.06 } }}
-                  className="flex items-center gap-3 rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-3.5 py-2.5"
-                >
-                  <span className="text-[13px] font-bold text-primary">
-                    {time12h(b.startTime)}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {b.client?.name ?? "—"}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {b.serviceTitle} · {b.location === "mobile" ? "Mobile" : "Shop"}
-                    </p>
-                  </div>
-                  <StatusPill status={b.status} />
-                </motion.li>
-              ))}
-            </ul>
-          )}
-        </GlassCard>
-
-        <GlassCard index={7} className="p-6">
-          <p className="text-[15px] font-semibold tracking-tight text-foreground">Coming up</p>
-          {upcoming.length === 0 ? (
-            <div className="mt-4">
-              <EmptyState
-                icon={CheckCircle2}
-                title="All clear"
-                body="No upcoming appointments on the books."
-              />
-            </div>
-          ) : (
-            <ul className="mt-4 space-y-2.5">
-              {upcoming.map((b, i) => (
-                <motion.li
-                  key={b.id}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0, transition: { delay: i * 0.05 } }}
-                  className="flex items-center gap-3 rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-3.5 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {b.client?.name ?? "—"}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {prettyDate(b.date)} · {time12h(b.startTime)} · {b.serviceTitle}
-                    </p>
-                  </div>
-                  <span className="shrink-0 text-[13px] font-bold text-foreground">
-                    {money(b.totalPrice ?? 0)}
-                  </span>
-                </motion.li>
-              ))}
-            </ul>
-          )}
-        </GlassCard>
+      {/* Row 3: the day, the week, the to-do list. */}
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        <TodayCard jobs={today} next={later[0]} />
+        <WeekCard week={week} />
+        <AttentionCard extra={extra} />
       </div>
+
+      {/* Row 4: everything after today. */}
+      <UpcomingCard jobs={later} onOpen={(id) => navigate({ to: "/admin/job/$id", params: { id } })} />
+
+      <NewAppointmentDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        onCreated={() => {
+          setCreating(false);
+          setReload((n) => n + 1);
+        }}
+      />
     </>
   );
 }
 
+// ------------------------------- shell ------------------------------------
 
-/**
- * Semicircular progress arc, as in the reference dashboard.
- *
- * Drawn with two stroked SVG arcs rather than a chart library: the track, and
- * the value on top, revealed with stroke-dashoffset. Capped at 100% so a
- * blowout month cannot draw past the end of the arc.
- */
-function Gauge({ percent }: { percent: number }) {
-  const clamped = Math.max(0, Math.min(100, percent));
-  // Semicircle of radius 80, so the drawn length is pi * r.
-  const length = Math.PI * 80;
-  const offset = length * (1 - clamped / 100);
-
+function Header({ onNew }: { onNew: () => void }) {
+  const now = new Date();
+  const h = now.getHours();
+  const greeting = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
   return (
-    <div className="relative mt-4 w-full max-w-[220px]">
-      <svg viewBox="0 0 200 110" className="w-full">
-        <defs>
-          <linearGradient id="gaugeFill" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="var(--primary)" />
-            <stop offset="100%" stopColor="var(--primary-glow)" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M 20 100 A 80 80 0 0 1 180 100"
-          fill="none"
-          stroke="var(--fill-3)"
-          strokeWidth="16"
-          strokeLinecap="round"
-        />
-        <motion.path
-          d="M 20 100 A 80 80 0 0 1 180 100"
-          fill="none"
-          stroke="url(#gaugeFill)"
-          strokeWidth="16"
-          strokeLinecap="round"
-          strokeDasharray={length}
-          initial={{ strokeDashoffset: length }}
-          animate={{ strokeDashoffset: offset }}
-          transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-        />
-      </svg>
-      <div className="absolute inset-x-0 bottom-0 text-center">
-        <p className="text-[11px] font-medium text-muted-foreground">of last month</p>
-        <motion.p
-          key={clamped}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="tnum text-[26px] font-bold leading-none tracking-tight text-foreground"
-        >
-          {percent}%
-        </motion.p>
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <p className="text-[13px] text-muted-foreground">
+          {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+        </p>
+        <h1 className="mt-0.5 text-[24px] font-semibold leading-tight tracking-[-0.025em] text-foreground sm:text-[26px]">
+          {greeting}
+        </h1>
+      </div>
+      <div className="flex items-center gap-2">
+        <Link to="/admin/calendar">
+          <Button>
+            <CalendarDays className="h-4 w-4" /> Calendar
+          </Button>
+        </Link>
+        <Button variant="primary" onClick={onNew}>
+          <Plus className="h-4 w-4" /> New appointment
+        </Button>
       </div>
     </div>
   );
 }
 
-/**
- * Calendar sync status, on the Dashboard.
- *
- * Sync failures are non-fatal by design, so nothing about a broken connection
- * is visible while you work — you find out when a customer books over a day
- * you were away. This puts the state, the last error, and a Test button on
- * the page you actually look at.
- */
-function CalendarStatusCard() {
-  const [data, setData] = useState<{
-    connected: boolean;
-    calendarId: string;
-    accountEmail: string;
-    lastError: string;
-    lastErrorAt: string;
-  } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; detail: string } | null>(null);
+// ------------------------------ What sells --------------------------------
 
-  const load = useCallback(async () => {
-    try {
-      const res = await getIntegrations();
-      setData({
-        connected: res.google.connected,
-        calendarId: res.google.calendarId,
-        accountEmail: res.google.accountEmail,
-        lastError: res.google.lastError,
-        lastErrorAt: res.google.lastErrorAt,
-      });
-    } catch {
-      setData(null);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  if (!data) return null;
-
-  const healthy = data.connected && !data.lastError;
+function MixCard({ byService, extra }: { byService: Data["byService"]; extra: Data["extra"] }) {
+  // Roll services up into the calendar's package families so the colours
+  // match the calendar.
+  const groups = PACKAGE_LAYERS.map((p) => {
+    const rows = byService.filter((s) => packageOf({ serviceId: "", serviceTitle: s.title }) === p.label);
+    return { ...p, count: rows.reduce((n, r) => n + r.count, 0), revenue: rows.reduce((n, r) => n + r.revenue, 0) };
+  })
+    .filter((g) => g.count > 0)
+    .sort((a, b) => b.revenue - a.revenue);
+  const total = groups.reduce((n, g) => n + g.revenue, 0);
+  const jobs = groups.reduce((n, g) => n + g.count, 0);
 
   return (
-    <GlassCard index={8} className="mt-5 p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <span
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-              healthy
-                ? "bg-emerald-400/12"
-                : data.connected
-                  ? "bg-amber-400/12"
-                  : "bg-[var(--fill-2)]"
-            }`}
-          >
-            <CalendarCheck
-              className={`h-4 w-4 ${
-                healthy
-                  ? "text-emerald-300"
-                  : data.connected
-                    ? "text-amber-300"
-                    : "text-muted-foreground"
-              }`}
-            />
-          </span>
-          <div className="min-w-0">
-            <p className="text-[14px] font-semibold tracking-tight text-foreground">
-              Calendar sync
-            </p>
-            <p className="mt-0.5 text-[12px] text-muted-foreground">
-              {!data.connected
-                ? "Not connected — bookings aren't reaching Google, and busy days aren't blocked."
-                : healthy
-                  ? `Syncing with ${data.accountEmail || data.calendarId}.`
-                  : data.lastError}
-            </p>
-            {data.connected && !healthy && data.lastErrorAt && (
-              <p className="mt-0.5 text-[11px] text-muted-foreground/70">
-                {new Date(data.lastErrorAt).toLocaleString()}
-              </p>
+    <Card title="What sells" action={<HeadLink to="/admin/sales">Sales</HeadLink>}>
+      <div className="flex flex-1 flex-col gap-5 p-4">
+        <div className="flex items-center gap-5">
+          <Donut
+            segments={groups.map((g) => ({ key: g.label, color: g.color, value: g.revenue }))}
+            center={money(total)}
+            caption="completed"
+          />
+          <ul className="min-w-0 flex-1 space-y-2.5">
+            {groups.length === 0 ? (
+              <li className="text-[13px] leading-relaxed text-muted-foreground">
+                Finished jobs show up here by package.
+              </li>
+            ) : (
+              groups.map((g) => (
+                <li key={g.label} className="flex items-center gap-2 text-[13px]">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: g.color }} />
+                  <span className="min-w-0 flex-1 truncate text-foreground">{g.label}</span>
+                  <span className="tnum font-medium text-foreground">{money(g.revenue)}</span>
+                  <span className="tnum w-9 text-right text-muted-foreground">
+                    {Math.round((g.revenue / Math.max(total, 1)) * 100)}%
+                  </span>
+                </li>
+              ))
             )}
-          </div>
+          </ul>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {data.connected && (
-            <Button
-              size="sm"
-              loading={busy}
-              onClick={async () => {
-                setBusy(true);
-                setResult(null);
-                try {
-                  setResult(await testGoogleConnection());
-                } catch (e) {
-                  setResult({
-                    ok: false,
-                    detail: e instanceof Error ? e.message : "Test failed.",
-                  });
-                } finally {
-                  setBusy(false);
-                  await load();
-                }
-              }}
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Test
-            </Button>
-          )}
-          <Link to="/admin/integrations">
-            <Button size="sm" variant={data.connected ? "outline" : "primary"}>
-              {data.connected ? "Manage" : "Connect"} <ArrowUpRight className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
-        </div>
+        <dl className="mt-auto grid grid-cols-3 divide-x divide-[var(--line-1)] border-t border-[var(--line-1)] pt-4 text-center">
+          <FootStat label="Jobs" value={String(jobs)} />
+          <FootStat label="Mobile" value={extra.mobileShare === null ? "—" : `${extra.mobileShare}%`} />
+          <FootStat label="Add-ons" value={extra.addOnShare === null ? "—" : `${extra.addOnShare}%`} />
+        </dl>
       </div>
+    </Card>
+  );
+}
 
-      {result && (
-        <p
-          className={`mt-3 text-[12.5px] font-semibold ${
-            result.ok ? "text-emerald-300" : "text-destructive"
-          }`}
-        >
-          {result.detail}
-        </p>
+// -------------------------------- Today -----------------------------------
+
+function minutesOf(hhmm: string) {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function hoursLabel(min: number) {
+  if (min <= 0) return "0 h";
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (!h) return `${m} min`;
+  return m ? `${h} h ${m} m` : `${h} h`;
+}
+
+function TodayCard({ jobs, next }: { jobs: Job[]; next?: Job }) {
+  const [now, setNow] = useState(() => new Date().getHours() * 60 + new Date().getMinutes());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date().getHours() * 60 + new Date().getMinutes()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const live = jobs.filter((j) => j.status !== "cancelled");
+  const total = live.reduce((s, j) => s + (j.totalPrice ?? 0), 0);
+
+  return (
+    <Card
+      title={
+        <>
+          Today{" "}
+          {live.length > 0 && (
+            <Muted>
+              {live.length} {live.length === 1 ? "job" : "jobs"} · {money(total)}
+            </Muted>
+          )}
+        </>
+      }
+      action={<HeadLink to="/admin/calendar">Calendar</HeadLink>}
+    >
+      {live.length === 0 ? (
+        <CardEmpty
+          title="No cars today"
+          body={
+            next
+              ? `Next up: ${next.client?.name ?? "a booking"}, ${prettyDate(next.date)} at ${time12h(next.startTime)}.`
+              : "New bookings from the site land here the moment they come in."
+          }
+        />
+      ) : (
+        <ul className="divide-y divide-[var(--line-1)]">
+          {live.map((j) => {
+            const start = minutesOf(j.startTime);
+            const done = j.status === "completed";
+            const underway = !done && now >= start && now < start + j.durationMinutes;
+            return (
+              <li key={j.id}>
+                <Link
+                  to="/admin/job/$id"
+                  params={{ id: j.id }}
+                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-[var(--fill-1)]"
+                >
+                  <span aria-hidden className="h-8 w-[3px] shrink-0 rounded-full" style={{ background: jobColor(j) }} />
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-[13.5px] font-medium ${done ? "text-muted-foreground" : "text-foreground"}`}>
+                      {j.client?.name ?? "Walk-in"}
+                    </p>
+                    <p className="truncate text-[12px] text-muted-foreground">
+                      {[j.serviceTitle, vehicleLine(j).split(" · ")[0]].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="tnum text-[13px] font-medium text-foreground">{time12h(j.startTime)}</p>
+                    <p
+                      className={`text-[12px] ${
+                        done ? "text-[var(--success)]" : underway ? "text-primary" : "text-muted-foreground"
+                      }`}
+                    >
+                      {done ? "Done" : underway ? "Underway" : j.location === "mobile" ? "Mobile" : "Shop"}
+                    </p>
+                  </div>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </GlassCard>
+    </Card>
+  );
+}
+
+// ---------------------------- Next 7 days ---------------------------------
+
+function WeekCard({ week }: { week: Data["week"] }) {
+  const minutes = week.reduce((s, d) => s + d.bookedMinutes, 0);
+  return (
+    <Card
+      title={
+        <>
+          Next 7 days <Muted>{hoursLabel(minutes)} booked</Muted>
+        </>
+      }
+      action={<HeadLink to="/admin/calendar">Week</HeadLink>}
+    >
+      <ul className="flex flex-1 flex-col justify-between gap-1 px-4 py-3">
+        {week.map((d, i) => {
+          const date = new Date(`${d.date}T12:00:00`);
+          // Fill against the regular weekly hours (rough gauge, not slot maths).
+          const fill = d.openMinutes ? Math.min(100, (d.bookedMinutes / d.openMinutes) * 100) : d.jobs.length ? 100 : 0;
+          const over = d.openMinutes > 0 && d.bookedMinutes > d.openMinutes;
+          const closed = !d.open && d.jobs.length === 0;
+          return (
+            <li key={d.date} className="flex items-center gap-3 py-1 text-[13px]">
+              <span className={`w-[52px] shrink-0 ${i === 0 ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                {i === 0 ? "Today" : `${date.toLocaleDateString("en-US", { weekday: "short" })} ${date.getDate()}`}
+              </span>
+              {closed ? (
+                <span className="flex-1 text-[12px] text-muted-foreground/70">Closed</span>
+              ) : (
+                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--fill-2)]">
+                  <span
+                    className={`block h-full rounded-full ${over ? "bg-[var(--warning)]" : "bg-primary"}`}
+                    style={{ width: `${fill}%` }}
+                  />
+                </span>
+              )}
+              <span className="tnum w-[76px] shrink-0 text-right text-muted-foreground">
+                {closed ? "" : `${d.jobs.length} · ${money(d.value)}`}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+// --------------------------- Needs attention ------------------------------
+
+/**
+ * The short list of things that need the owner, each linking to where it gets
+ * fixed. Calendar sync lives here because its failures are silent by design.
+ */
+function AttentionCard({ extra }: { extra: Data["extra"] }) {
+  const [sync, setSync] = useState<{ connected: boolean; lastError: string } | null>(null);
+  useEffect(() => {
+    getIntegrations()
+      .then((res) => setSync({ connected: res.google.connected, lastError: res.google.lastError }))
+      .catch(() => setSync(null));
+  }, []);
+
+  const items = useMemo(() => {
+    const out: { key: string; icon: ReactNode; tone: string; title: string; body: string; to: string }[] = [];
+    if (extra.staleCount > 0)
+      out.push({
+        key: "stale",
+        icon: <CalendarX2 className="h-3.5 w-3.5" />,
+        tone: "bg-[var(--warning-soft)] text-[var(--warning)]",
+        title: `${extra.staleCount} past ${extra.staleCount === 1 ? "job" : "jobs"} not marked done`,
+        body: "Close them out so revenue is right",
+        to: "/admin/appointments",
+      });
+    if (extra.unpaidCount > 0)
+      out.push({
+        key: "unpaid",
+        icon: <Wallet className="h-3.5 w-3.5" />,
+        tone: "bg-[var(--danger-soft)] text-destructive",
+        title: `${money(extra.unpaidAmount)} still owed`,
+        body: `${extra.unpaidCount} finished ${extra.unpaidCount === 1 ? "job" : "jobs"} not paid in full`,
+        to: "/admin/payments",
+      });
+    if (extra.noPhotosCount > 0)
+      out.push({
+        key: "photos",
+        icon: <Camera className="h-3.5 w-3.5" />,
+        tone: "bg-[var(--info-soft)] text-[var(--info)]",
+        title: `${extra.noPhotosCount} recent ${extra.noPhotosCount === 1 ? "job" : "jobs"} without photos`,
+        body: "Before and after shots, for the gallery and disputes",
+        to: "/admin/appointments",
+      });
+    if (sync && (!sync.connected || sync.lastError))
+      out.push({
+        key: "sync",
+        icon: <CalendarDays className="h-3.5 w-3.5" />,
+        tone: "bg-[var(--fill-2)] text-muted-foreground",
+        title: sync.connected ? "Calendar sync is failing" : "Google Calendar not connected",
+        body: sync.connected ? sync.lastError : "Bookings aren't copied, busy days aren't blocked",
+        to: "/admin/integrations",
+      });
+    return out;
+  }, [extra, sync]);
+
+  return (
+    <Card
+      title={
+        <>
+          Needs attention{" "}
+          {items.length > 0 && <Muted>{items.length}</Muted>}
+        </>
+      }
+    >
+      {items.length === 0 ? (
+        <CardEmpty icon={<CheckCircle2 className="h-4 w-4" />} title="All caught up" body="Nothing is waiting on you." />
+      ) : (
+        <ul className="divide-y divide-[var(--line-1)]">
+          {items.map((it) => (
+            <li key={it.key}>
+              <Link
+                to={it.to}
+                className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-[var(--fill-1)]"
+              >
+                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${it.tone}`}>
+                  {it.icon}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium text-foreground">{it.title}</p>
+                  <p className="truncate text-[12px] text-muted-foreground">{it.body}</p>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+// ------------------------------ Coming up ---------------------------------
+
+function UpcomingCard({ jobs, onOpen }: { jobs: Job[]; onOpen: (id: string) => void }) {
+  return (
+    <Card className="mt-3" title="Coming up" action={<HeadLink to="/admin/appointments">All appointments</HeadLink>}>
+      {jobs.length === 0 ? (
+        <CardEmpty title="Nothing booked after today" body="Confirmed jobs appear here in date order." />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13.5px]">
+            <thead>
+              <tr className="border-b border-[var(--line-1)] bg-[var(--fill-1)] text-left text-[12.5px] text-muted-foreground">
+                <th className="px-4 py-2 font-normal">Date</th>
+                <th className="px-4 py-2 font-normal">Customer</th>
+                <th className="hidden px-4 py-2 font-normal md:table-cell">Vehicle</th>
+                <th className="hidden px-4 py-2 font-normal sm:table-cell">Package</th>
+                <th className="hidden px-4 py-2 font-normal lg:table-cell">Where</th>
+                <th className="px-4 py-2 text-right font-normal">Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.map((j) => (
+                <tr
+                  key={j.id}
+                  onClick={() => onOpen(j.id)}
+                  className="cursor-pointer border-b border-[var(--line-1)] transition-colors last:border-0 hover:bg-[var(--fill-1)]"
+                >
+                  <td className="whitespace-nowrap px-4 py-2.5">
+                    <span className="block text-foreground sm:inline">{prettyDate(j.date)}</span>
+                    <span className="block text-[12.5px] text-muted-foreground sm:ml-2 sm:inline sm:text-[13.5px]">
+                      {time12h(j.startTime)}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 font-medium text-foreground">{j.client?.name ?? "Walk-in"}</td>
+                  <td className="hidden px-4 py-2.5 text-muted-foreground md:table-cell">{vehicleLine(j) || "—"}</td>
+                  <td className="hidden px-4 py-2.5 sm:table-cell">
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground">
+                      <span className="h-2 w-2 rounded-full" style={{ background: jobColor(j) }} />
+                      {j.serviceTitle}
+                    </span>
+                  </td>
+                  <td className="hidden px-4 py-2.5 text-muted-foreground lg:table-cell">
+                    <span className="inline-flex items-center gap-1.5">
+                      {j.location === "mobile" ? <MapPin className="h-3.5 w-3.5" /> : <Store className="h-3.5 w-3.5" />}
+                      {j.location === "mobile" ? "Mobile" : "Shop"}
+                    </span>
+                  </td>
+                  <td className="tnum px-4 py-2.5 text-right font-medium text-foreground">{money(j.totalPrice ?? 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }

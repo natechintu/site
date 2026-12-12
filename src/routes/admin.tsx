@@ -1,11 +1,10 @@
 import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   Blocks,
   CalendarDays,
   CalendarRange,
-  ChevronsLeft,
   CreditCard,
   FileInput,
   ExternalLink,
@@ -17,6 +16,7 @@ import {
   Moon,
   Sun,
   Package,
+  PanelLeft,
   PiggyBank,
   Plug,
   Receipt,
@@ -31,6 +31,7 @@ import {
   Workflow,
 } from "lucide-react";
 
+import logo from "@/assets/logo.png";
 import { getMe, logout } from "@/lib/api/auth.functions";
 import { useAdminTheme } from "@/components/admin/theme";
 import { BottomNav } from "@/components/admin/BottomNav";
@@ -52,7 +53,7 @@ export const Route = createFileRoute("/admin")({
       { name: "robots", content: "noindex, nofollow" },
       // Matches --background on the admin surfaces, so the phone's status
       // bar blends into the app instead of banding against it.
-      { name: "theme-color", content: "#101318" },
+      { name: "theme-color", content: "#171717" },
       // iOS ignores the manifest's display mode; these are its equivalents.
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
@@ -121,22 +122,33 @@ const NAV: { heading?: string; items: NavItem[] }[] = [
   },
 ];
 
-/** "MONDAY, MARCH 24" — the reference layout's date strip. */
-function todayLabel(): string {
-  return new Date()
-    .toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })
-    .toUpperCase();
+/** ⌘K on a Mac, Ctrl K everywhere else — whichever the keyboard actually has. */
+function shortcutLabel(): string {
+  if (typeof navigator === "undefined") return "Ctrl K";
+  return /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 }
 
 function AdminLayout() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  // The page wrapper is keyed on the RESOLVED location, not the requested
+  // one. location changes the instant a link is clicked, while <Outlet/> keeps
+  // showing the old page until the new route's code has loaded. Keying on
+  // location therefore remounted the OLD page for a few frames ("Loading
+  // customers…" flashed on the way to Orders) before the new one appeared,
+  // the "cuts back" glitch. resolvedLocation changes together with the Outlet.
+  const shownPath = useRouterState({
+    select: (s) => s.resolvedLocation?.pathname ?? s.location.pathname,
+  });
   const [user, setUser] = useState<PublicUser | null>(null);
   const [checked, setChecked] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const { theme, toggle, themeRef } = useAdminTheme();
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [shortcut, setShortcut] = useState("Ctrl K");
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
   /*
     Register the admin service worker.
@@ -194,8 +206,33 @@ function AdminLayout() {
     };
   }, [user?.avatarPhotoId]);
 
-  // Close the mobile drawer whenever the route changes.
-  useEffect(() => setMobileOpen(false), [pathname]);
+  // Close the mobile drawer, and clear the jump box, whenever the route changes.
+  useEffect(() => {
+    setMobileOpen(false);
+    setQuery("");
+  }, [pathname]);
+
+  /*
+    Ctrl/⌘ K focuses "Jump to". The label is resolved after mount so the
+    server-rendered markup and the first client render agree.
+  */
+  useEffect(() => {
+    setShortcut(shortcutLabel());
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (window.matchMedia("(min-width: 1024px)").matches) {
+          setCollapsed(false);
+          // After the sidebar has had a frame to expand.
+          requestAnimationFrame(() => searchRef.current?.focus());
+        } else {
+          setMobileOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   /**
    * Select a number field's contents when it gains focus.
@@ -226,19 +263,30 @@ function AdminLayout() {
     await navigate({ to: "/login" });
   };
 
+  // "Jump to" narrows the nav in place; Enter opens the first match.
+  const q = query.trim().toLowerCase();
+  const groups = q
+    ? NAV.map((g) => ({ ...g, items: g.items.filter((i) => i.label.toLowerCase().includes(q)) })).filter(
+        (g) => g.items.length > 0,
+      )
+    : NAV;
+  const firstMatch = groups[0]?.items[0];
+
   if (!checked) {
     return (
       <div className="admin-theme flex min-h-screen items-center justify-center">
         <motion.div
           animate={{ opacity: [0.4, 1, 0.4] }}
           transition={{ duration: 1.4, repeat: Infinity }}
-          className="font-display text-sm tracking-widest text-muted-foreground"
+          className="text-[13px] text-muted-foreground"
         >
-          CHECKING SESSION…
+          Checking your session…
         </motion.div>
       </div>
     );
   }
+
+  const firstName = (user?.name ?? "").split(" ")[0];
 
   /*
     Rendered twice: the desktop sidebar and the phone drawer. The drawer gets
@@ -247,51 +295,180 @@ function AdminLayout() {
     hidden desktop copy) every time the drawer opens or the route changes.
     The drawer closes on navigation anyway, so a sliding pill there is unseen.
   */
-  const renderSidebar = (inDrawer: boolean) => (
-    <div className="flex h-full flex-col p-3">
-      <div className={`mb-4 flex items-center gap-2.5 px-1.5 pr-8 pt-1 ${collapsed ? "justify-center pr-1.5" : ""}`}>
-        <span
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-          style={{ backgroundImage: "var(--gradient-brand)" }}
-        >
-          <Sparkles className="h-[17px] w-[17px] text-primary-foreground" />
-        </span>
-        {!collapsed && (
-          <div className="min-w-0">
-            <p className="truncate text-[13px] font-bold tracking-tight text-foreground">
-              Detailed by Nate
-            </p>
-            <p className="truncate text-[11px] text-muted-foreground">Shop admin</p>
-          </div>
-        )}
-      </div>
+  const renderSidebar = (inDrawer: boolean) => {
+    const tight = collapsed && !inDrawer;
+    return (
+      <div className="flex h-full flex-col px-3 pb-3 pt-4">
+        {/* Brand. The wordmark is the shop's own logo; collapsed, a slanted
+            N stands in for it, cut at the logo's angle. */}
+        <div className={`mb-4 flex h-8 items-center ${tight ? "justify-center" : "justify-between pl-2.5 pr-0.5"}`}>
+          {tight ? (
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+              className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-[var(--inverse)] text-[15px] font-bold italic text-[var(--inverse-foreground)]"
+            >
+              N
+            </button>
+          ) : (
+            <>
+              <Link to="/admin" aria-label="Dashboard" className="flex min-w-0 items-center">
+                <img src={logo} alt="Nate Auto Detailing" className="admin-logo h-[19px] w-auto" />
+              </Link>
+              {!inDrawer && (
+                <button
+                  type="button"
+                  onClick={() => setCollapsed(true)}
+                  aria-label="Collapse sidebar"
+                  title="Collapse sidebar"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-[var(--fill-2)] hover:text-foreground"
+                >
+                  <PanelLeft className="h-[15px] w-[15px]" />
+                </button>
+              )}
+            </>
+          )}
+        </div>
 
-      {/* Greeting card. Gives the sidebar a human anchor and is the natural
-          home for the theme switch, the way the reference layout does it. */}
-      {!collapsed && (
-        <div className="mb-4 rounded-2xl bg-[var(--fill-2)] p-3.5 ring-1 ring-inset ring-[var(--line-1)]">
-          <div className="flex items-start justify-between gap-2">
+        {/* Jump to a page. Narrows the list below as you type. */}
+        {!tight && (
+          <label className="mb-2 flex h-9 items-center gap-2 rounded-full bg-[var(--fill-2)] px-3 ring-1 ring-inset ring-transparent transition focus-within:bg-[var(--card)] focus-within:ring-[var(--line-3)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <input
+              ref={inDrawer ? undefined : searchRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && firstMatch) {
+                  e.preventDefault();
+                  void navigate({ to: firstMatch.to });
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setQuery("");
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="Jump to…"
+              aria-label="Jump to a page"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+            />
+            {!inDrawer && !query && (
+              <kbd className="shrink-0 rounded-md bg-[var(--card)] px-1.5 py-px font-sans text-[10.5px] font-medium text-muted-foreground ring-1 ring-inset ring-[var(--line-2)]">
+                {shortcut}
+              </kbd>
+            )}
+          </label>
+        )}
+
+        <nav className="admin-scroll -mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+          {groups.length === 0 && (
+            <p className="px-2.5 py-3 text-[12.5px] text-muted-foreground">
+              No page matches “{query.trim()}”.
+            </p>
+          )}
+          {groups.map((group, gi) => (
+            <div key={group.heading ?? gi}>
+              {group.heading && !tight && (
+                <p className="px-2.5 pb-1 pt-5 text-[11.5px] font-medium text-muted-foreground/75">
+                  {group.heading}
+                </p>
+              )}
+              {group.heading && tight && <div className="mx-2 my-3 border-t border-[var(--line-1)]" />}
+
+              <div className="space-y-px">
+                {group.items.map((item) => {
+                  // "/admin" must match exactly, or it would light up on every child.
+                  const active = item.to === "/admin" ? pathname === "/admin" : pathname.startsWith(item.to);
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      // Fetch the page's code on hover, so the click itself
+                      // has nothing to wait for. Admin routes have no loaders,
+                      // so this never calls the server.
+                      preload="intent"
+                      title={tight ? item.label : undefined}
+                      aria-current={active ? "page" : undefined}
+                      className="group relative block rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                    >
+                      <div
+                        className={`relative isolate flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium transition-colors ${
+                          active
+                            ? "text-white"
+                            : "text-foreground/80 hover:bg-[var(--fill-2)] hover:text-foreground"
+                        } ${tight ? "justify-center px-0" : ""}`}
+                      >
+                        {/* The current page: BoardUI's blue chip — a short
+                            gradient, a 1px ring and a lit top edge. */}
+                        {active && (
+                          <motion.span
+                            layoutId={inDrawer ? undefined : "admin-nav-active"}
+                            transition={{ type: "spring", stiffness: 480, damping: 38 }}
+                            className="admin-nav-active absolute inset-0 -z-10 rounded-[10px]"
+                          />
+                        )}
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!tight && <span className="truncate">{item.label}</span>}
+                        {!tight && item.soon && (
+                          <span
+                            className="ml-auto shrink-0 rounded-full bg-[var(--fill-2)] px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+                            title="Planned - not built yet"
+                          >
+                            Soon
+                          </span>
+                        )}
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Account. Who is signed in, the theme switch, and the way out. */}
+        <div className="shrink-0 space-y-1 border-t border-[var(--line-1)] pt-2">
+          <Link
+            to="/"
+            title={tight ? "View live site" : undefined}
+            className={`flex h-8 items-center gap-2.5 rounded-[9px] px-2.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-[var(--fill-2)] hover:text-foreground ${
+              tight ? "justify-center px-0" : ""
+            }`}
+          >
+            <ExternalLink className="h-4 w-4 shrink-0" />
+            {!tight && "View live site"}
+          </Link>
+
+          <div className={`flex items-center gap-2.5 rounded-[12px] p-1.5 ${tight ? "flex-col" : ""}`}>
             {avatarUrl ? (
               <img
                 src={avatarUrl}
                 alt=""
-                className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-inset ring-[var(--line-2)]"
+                className="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-inset ring-[var(--line-2)]"
               />
             ) : (
-              <span
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[14px] font-bold text-primary-foreground"
-                style={{ backgroundImage: "var(--gradient-brand)" }}
-              >
-                {user?.name?.slice(0, 1).toUpperCase()}
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--card)] text-[12.5px] font-semibold text-foreground ring-1 ring-inset ring-[var(--line-2)]">
+                {firstName.slice(0, 1).toUpperCase() || "?"}
               </span>
             )}
-            <div className="flex items-center gap-1">
+            {!tight && (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium leading-tight text-foreground">{user?.name}</p>
+                <p className="truncate text-[11.5px] capitalize leading-tight text-muted-foreground">
+                  {user?.role ?? "Admin"}
+                </p>
+              </div>
+            )}
+            <div className={`flex items-center ${tight ? "flex-col gap-1" : "gap-0.5"}`}>
               <button
                 type="button"
                 onClick={toggle}
                 aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
                 title={theme === "dark" ? "Light mode" : "Dark mode"}
-                className="relative flex h-7 w-7 items-center justify-center overflow-hidden rounded-lg text-muted-foreground transition hover:bg-[var(--fill-3)] hover:text-foreground"
+                className="relative flex h-7 w-7 items-center justify-center overflow-hidden rounded-full text-muted-foreground transition hover:bg-[var(--fill-2)] hover:text-foreground"
               >
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.span
@@ -302,11 +479,7 @@ function AdminLayout() {
                     transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                     className="absolute"
                   >
-                    {theme === "dark" ? (
-                      <Moon className="h-[15px] w-[15px]" />
-                    ) : (
-                      <Sun className="h-[15px] w-[15px]" />
-                    )}
+                    {theme === "dark" ? <Moon className="h-[15px] w-[15px]" /> : <Sun className="h-[15px] w-[15px]" />}
                   </motion.span>
                 </AnimatePresence>
               </button>
@@ -315,256 +488,102 @@ function AdminLayout() {
                 onClick={signOut}
                 aria-label="Sign out"
                 title="Sign out"
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
               >
                 <LogOut className="h-[15px] w-[15px]" />
               </button>
             </div>
           </div>
-          <p className="mt-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-            {todayLabel()}
-          </p>
-          <p className="mt-0.5 text-[17px] font-bold leading-tight tracking-tight text-foreground">
-            Welcome back,
-            <br />
-            {(user?.name ?? "").split(" ")[0]}!
-          </p>
         </div>
-      )}
-
-      <nav className="-mr-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
-      {NAV.map((group, gi) => (
-        <div key={gi} className="mb-1">
-          {group.heading && !collapsed && (
-            <p className="mb-1 mt-4 px-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/60">
-              {group.heading}
-            </p>
-          )}
-          {group.heading && collapsed && <div className="my-3 border-t border-border/60" />}
-
-          {group.items.map((item) => {
-            // "/admin" must match exactly, or it would light up on every child.
-            const active = item.to === "/admin" ? pathname === "/admin" : pathname.startsWith(item.to);
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                title={collapsed ? item.label : undefined}
-                className="group relative block"
-              >
-                <motion.div
-                  whileTap={{ scale: 0.985 }}
-                  className={`relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] font-medium transition-colors ${
-                    active
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:bg-[var(--fill-2)] hover:text-foreground"
-                  } ${collapsed ? "justify-center" : ""}`}
-                >
-                  {/* A tinted panel plus a left rail reads as selected without
-                      shouting like a full gradient pill on every item. */}
-                  {active && (
-                    <motion.span
-                      layoutId={inDrawer ? undefined : "admin-nav-active"}
-                      transition={{ type: "spring", stiffness: 420, damping: 36 }}
-                      className="absolute inset-0 -z-10 rounded-xl bg-[var(--fill-3)] ring-1 ring-inset ring-[var(--line-2)]"
-                    />
-                  )}
-                  {active && !collapsed && (
-                    <motion.span
-                      layoutId={inDrawer ? undefined : "admin-nav-rail"}
-                      transition={{ type: "spring", stiffness: 420, damping: 36 }}
-                      className="absolute -left-1 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full"
-                      style={{ backgroundImage: "var(--gradient-brand)" }}
-                    />
-                  )}
-                  <Icon
-                    className={`h-[17px] w-[17px] shrink-0 transition-colors ${active ? "text-primary" : ""}`}
-                  />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
-                  {!collapsed && item.soon && (
-                    <span
-                      className="ml-auto shrink-0 rounded-md bg-[var(--fill-2)] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/80"
-                      title="Planned - not built yet"
-                    >
-                      Soon
-                    </span>
-                  )}
-                </motion.div>
-              </Link>
-            );
-          })}
-        </div>
-      ))}
-
-      </nav>
-
-      <div className="shrink-0 pt-3">
-        {collapsed ? (
-          <div className="space-y-1">
-            <button
-              type="button"
-              onClick={toggle}
-              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              className="flex w-full items-center justify-center rounded-xl px-2.5 py-2 text-muted-foreground transition hover:bg-[var(--fill-3)] hover:text-foreground"
-            >
-              {theme === "dark" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={signOut}
-              aria-label="Sign out"
-              className="flex w-full items-center justify-center rounded-xl px-2.5 py-2 text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : (
-          <Link
-            to="/"
-            className="group relative flex items-center gap-2.5 overflow-hidden rounded-2xl px-3.5 py-3 text-primary-foreground transition-opacity hover:opacity-95"
-            style={{ backgroundImage: "var(--gradient-brand)" }}
-          >
-            <ExternalLink className="h-4 w-4 shrink-0" />
-            <span className="min-w-0">
-              <span className="block text-[12.5px] font-bold leading-tight">View live site</span>
-              <span className="block text-[10.5px] opacity-80">See what customers see</span>
-            </span>
-          </Link>
-        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     // reducedMotion="user": every Motion animation in the admin honours the
     // device's "reduce motion" setting (the CSS loops already did).
     <MotionConfig reducedMotion="user">
-    <div ref={themeRef} className="admin-theme relative flex min-h-screen">
-      {/*
-        Ambient background. Three very low-opacity washes that drift slowly on
-        different periods, so the ground is never quite static but never
-        distracting either — a dashboard gets read for minutes at a time.
-
-        Kept behind everything and non-interactive. The whole layer is hidden
-        from anyone who prefers reduced motion (see `.ambient` in styles.css),
-        which leaves the flat background rather than a jittering one.
-      */}
-      <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-        <div className="admin-ambient-base absolute inset-0" />
-        {/* Drift is CSS keyframes, not Motion: the compositor runs them off
-            the main thread, so they never compete with a tap or a page render.
-            No `blur-*` filter: the gradients carry their own soft edge (see
-            --ambient-* in styles.css), so moving them costs nothing per frame. */}
-        <div
-          aria-hidden
-          className="ambient ambient-drift-1 absolute -left-[342px] -top-[438px] h-[920px] w-[920px] rounded-full"
-          style={{ background: "var(--ambient-1)" }}
-        />
-        <div
-          aria-hidden
-          className="ambient ambient-drift-2 absolute -right-[384px] top-[calc(25%-160px)] h-[880px] w-[880px] rounded-full"
-          style={{ background: "var(--ambient-2)" }}
-        />
-        <div
-          aria-hidden
-          className="ambient ambient-drift-3 absolute -bottom-[458px] left-[calc(33.333%-170px)] h-[940px] w-[940px] rounded-full"
-          style={{ background: "var(--ambient-3)" }}
-        />
-      </div>
-
-      {/* Desktop sidebar */}
-      <motion.aside
-        animate={{ width: collapsed ? 84 : 260 }}
-        transition={{ type: "spring", stiffness: 260, damping: 30 }}
-        className="admin-panel sticky top-0 z-30 hidden h-screen shrink-0 border-r border-[var(--line-1)] bg-[var(--fill-1)] lg:block"
-      >
-        {renderSidebar(false)}
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="absolute right-2 top-4 hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition hover:bg-[var(--fill-3)] hover:text-foreground lg:flex"
+      <div ref={themeRef} className="admin-theme relative flex min-h-screen">
+        {/* Desktop sidebar, directly on the ground colour. */}
+        {/* Desktop sidebar: a floating grey card inset from the window, as in
+            BoardUI. */}
+        <motion.aside
+          animate={{ width: collapsed ? 88 : 264 }}
+          transition={{ type: "spring", stiffness: 300, damping: 34 }}
+          className="sticky top-0 z-30 hidden h-screen shrink-0 p-2 lg:block"
         >
-          <motion.span animate={{ rotate: collapsed ? 180 : 0 }}>
-            <ChevronsLeft className="h-3.5 w-3.5" />
-          </motion.span>
-        </button>
-      </motion.aside>
-
-      {/*
-        Mobile drawer.
-
-        Always mounted and slid with a CSS transition rather than mounted on
-        open and sprung in with Motion. Motion animates `x` on the main thread,
-        and opening used to also mount the whole sidebar in the same frames —
-        so the slide started while JS was busy and dropped frames, worst on an
-        iPhone. A CSS transform transition runs on the compositor and stays
-        smooth even while the next page is rendering underneath it.
-        `inert` keeps the off-screen copy out of tab order and screen readers.
-      */}
-      <div
-        onClick={() => setMobileOpen(false)}
-        aria-hidden
-        /* No backdrop blur on purpose: it covers the whole viewport, and
-           blurring it means re-blurring the page on every frame of the fade. */
-        data-open={mobileOpen}
-        className="admin-drawer-scrim fixed inset-0 z-40 bg-black/60 lg:hidden"
-      />
-      <aside
-        inert={!mobileOpen}
-        data-open={mobileOpen}
-        className="admin-drawer admin-theme fixed inset-y-0 left-0 z-50 w-[260px] border-r border-[var(--line-1)] bg-[var(--background)] lg:hidden"
-      >
-        {renderSidebar(true)}
-      </aside>
-
-      {/* Main */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-[var(--line-1)] bg-[var(--background)]/95 px-4 py-3 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            aria-label="Open menu"
-            className="rounded-xl border border-border p-2 text-foreground"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-          <span className="text-[13px] font-bold">Shop admin</span>
-          <Link to="/" className="ml-auto text-xs font-semibold text-muted-foreground">
-            View site
-          </Link>
-        </header>
+          <div className="admin-sidebar h-full overflow-hidden rounded-[24px]">{renderSidebar(false)}</div>
+        </motion.aside>
 
         {/*
-          Page transition.
+          Mobile drawer.
 
-          This used to be `AnimatePresence mode="wait"`, which unmounts the old
-          page, waits out its exit, and only then mounts the new one. For that
-          whole gap the container is empty, so the page collapses to zero
-          height, the scrollbar jumps, and everything snaps back when the new
-          page arrives — the "glitch" when moving between sections.
-
-          Instead: no exit animation and no waiting. The new page fades and
-          lifts in over a floor of min-height, so the frame never collapses.
-          `key` still forces a fresh mount per route, which is what resets
-          scroll-independent state.
+          Always mounted and slid with a CSS transition rather than mounted on
+          open and sprung in with Motion. Motion animates `x` on the main thread,
+          and opening used to also mount the whole sidebar in the same frames —
+          so the slide started while JS was busy and dropped frames, worst on an
+          iPhone. A CSS transform transition runs on the compositor and stays
+          smooth even while the next page is rendering underneath it.
+          `inert` keeps the off-screen copy out of tab order and screen readers.
         */}
-        {/* Below lg the 59px top bar sits above <main>, so a full-screen
-            min-height made EVERY page scroll by the bar's height. dvh also
-            tracks iOS Safari's collapsing toolbar. */}
-        <main className="min-h-[calc(100dvh-60px)] px-4 pb-28 pt-8 sm:px-8 lg:min-h-[calc(100vh-1px)] lg:px-10 lg:pb-8">
-          {/* CSS keyframes for the same reason as the drawer: they keep
-              running on the compositor while the new page mounts. */}
-          <div key={pathname} className="admin-page-in">
-            <Outlet />
-          </div>
-        </main>
+        <div
+          onClick={() => setMobileOpen(false)}
+          aria-hidden
+          /* No backdrop blur on purpose: it covers the whole viewport, and
+             blurring it means re-blurring the page on every frame of the fade. */
+          data-open={mobileOpen}
+          className="admin-drawer-scrim fixed inset-0 z-40 bg-[var(--scrim)] lg:hidden"
+        />
+        <aside
+          inert={!mobileOpen}
+          data-open={mobileOpen}
+          className="admin-drawer admin-theme fixed inset-y-0 left-0 z-50 w-[264px] border-r border-[var(--line-1)] bg-[var(--background)] lg:hidden"
+        >
+          {renderSidebar(true)}
+        </aside>
 
-        {/* Phones only; the sidebar covers this from `lg` up. */}
-        <BottomNav />
+        {/* Main column. From lg up the page is drawn on one raised sheet,
+            inset from the window edge; below that it runs edge to edge. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="admin-panel sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-[var(--line-1)] px-4 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-foreground ring-1 ring-inset ring-[var(--line-2)]"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <img src={logo} alt="Nate Auto Detailing" className="admin-logo h-4 w-auto" />
+            <Link to="/" className="ml-auto text-[12.5px] font-medium text-muted-foreground">
+              View site
+            </Link>
+          </header>
+
+          {/*
+            Page transition.
+
+            No exit animation and no waiting: the new page settles in over a
+            floor of min-height, so the frame never collapses between routes.
+            `key` still forces a fresh mount per route.
+          */}
+          {/* Below lg the 56px top bar sits above <main>, so a full-screen
+              min-height would make EVERY page scroll by the bar's height. dvh
+              also tracks iOS Safari's collapsing toolbar. */}
+          <main className="admin-sheet min-h-[calc(100dvh-57px)] px-4 pb-28 pt-6 sm:px-8 lg:min-h-screen lg:px-8 lg:pb-10 lg:pt-6">
+            {/* CSS keyframes for the same reason as the drawer: they keep
+                running on the compositor while the new page mounts. */}
+            <div key={shownPath} className="admin-page-in">
+              <Outlet />
+            </div>
+          </main>
+
+          {/* Phones only; the sidebar covers this from `lg` up. Job mode
+              hides it: that screen is a focused, full-screen task with its
+              own action bar pinned where the nav would be. */}
+          {!pathname.startsWith("/admin/job/") && <BottomNav />}
+        </div>
       </div>
-    </div>
     </MotionConfig>
   );
 }

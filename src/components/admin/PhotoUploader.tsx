@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Camera, Check, ImagePlus, Loader2, Trash2, X } from "lucide-react";
 
 import { deletePhotoById, getPhotos, uploadPhoto } from "@/lib/api/admin.functions";
-import {
-  Portal, Button, ErrorNote } from "./ui";
+import { TabBar } from "./TabBar";
+import { Badge, Portal, Button, ErrorNote } from "./ui";
 
 type Photo = Awaited<ReturnType<typeof getPhotos>>["photos"][number];
 
@@ -84,31 +84,42 @@ export function QuickPhotoCapture({
       type="button"
       onClick={() => ref.current?.click()}
       disabled={busy !== null}
-      className="flex flex-1 flex-col items-center gap-1.5 rounded-xl border border-[var(--line-2)] bg-[var(--fill-2)] px-3 py-4 text-foreground transition active:scale-[0.98] disabled:opacity-50"
+      className="flex flex-1 items-center gap-3 rounded-[14px] bg-[var(--card)] px-3.5 py-3 text-left text-foreground shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-2)] transition-[transform,background-color] active:scale-[0.98] active:bg-[var(--fill-2)] disabled:opacity-50"
     >
-      {busy === kind ? (
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
-      ) : done === kind ? (
-        <Check className="h-6 w-6 text-emerald-400" />
-      ) : (
-        <Camera className="h-6 w-6 text-primary" />
-      )}
-      <span className="text-[12.5px] font-bold capitalize">
-        {done === kind ? "Saved" : kind}
+      <span
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+          done === kind
+            ? "bg-[color-mix(in_srgb,var(--success)_14%,transparent)] text-[var(--success)]"
+            : "bg-[var(--fill-2)] text-foreground ring-1 ring-inset ring-[var(--line-1)]"
+        }`}
+      >
+        {busy === kind ? (
+          <Loader2 className="h-5 w-5 animate-spin" />
+        ) : done === kind ? (
+          <Check className="h-5 w-5" />
+        ) : (
+          <Camera className="h-5 w-5" />
+        )}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[13.5px] font-semibold">
+          {done === kind ? "Saved" : kind === "before" ? "Before" : "After"}
+        </span>
+        <span className="block text-[11.5px] text-muted-foreground">
+          {busy === kind ? "Uploading…" : "Opens the camera"}
+        </span>
       </span>
     </button>
   );
 
   return (
-    <div className="mb-5 lg:hidden">
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-        Quick photo
-      </p>
+    <div className="mb-6 lg:hidden">
+      <p className="mb-2 text-[12.5px] font-semibold text-foreground">Quick photo</p>
       <div className="flex gap-2">
         {tile("before", beforeRef)}
         {tile("after", afterRef)}
       </div>
-      {error && <p className="mt-2 text-[11.5px] font-semibold text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-[11.5px] font-medium text-destructive">{error}</p>}
 
       <input
         ref={beforeRef}
@@ -153,6 +164,9 @@ export function PhotoUploader({
   const [kind, setKind] = useState<"before" | "after" | "other">(defaultKind);
   const [lightbox, setLightbox] = useState<Photo | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The kind picker's pill needs a layoutId unique on the page; this
+  // component can appear in a panel and a job screen at once.
+  const pillId = useId();
 
   const load = async () => {
     try {
@@ -207,24 +221,19 @@ export function PhotoUploader({
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="flex gap-0.5 rounded-lg bg-[var(--fill-2)] p-1 ring-1 ring-inset ring-[var(--line-1)]">
-          {groups.map((g) => (
-            <button
-              key={g.key}
-              type="button"
-              onClick={() => setKind(g.key)}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
-                kind === g.key
-                  ? "bg-[var(--fill-3)] text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {g.label}
-            </button>
-          ))}
-        </div>
+        <TabBar
+          layoutId={`photo-kind-${pillId}`}
+          size="sm"
+          value={kind}
+          onChange={setKind}
+          tabs={groups.map((g) => ({
+            value: g.key,
+            label: g.label,
+            count: photos ? photos.filter((p) => p.kind === g.key).length : undefined,
+          }))}
+        />
 
-        <Button size="sm" loading={busy} onClick={() => inputRef.current?.click()}>
+        <Button size="sm" className="ml-auto" loading={busy} onClick={() => inputRef.current?.click()}>
           <ImagePlus className="h-3.5 w-3.5" /> Add {kind}
         </Button>
 
@@ -238,51 +247,75 @@ export function PhotoUploader({
         />
       </div>
 
-      <AnimatePresence>{error && <ErrorNote>{error}</ErrorNote>}</AnimatePresence>
+      <AnimatePresence>
+        {error && (
+          <div className="mb-3">
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        )}
+      </AnimatePresence>
 
       {photos === null ? (
         <div className="flex items-center gap-2 py-3 text-[12.5px] text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading photos…
         </div>
       ) : photos.length === 0 ? (
-        <p className="py-2 text-[12.5px] text-muted-foreground">
-          No photos yet. Before/after shots are great for reviews and disputes.
-        </p>
+        // The empty state is itself the upload target: one tap, no hunting
+        // for the button above.
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => inputRef.current?.click()}
+          className="flex w-full flex-col items-center gap-2 rounded-[14px] border border-dashed border-[var(--line-3)] bg-[var(--fill-1)] px-4 py-7 text-center transition-colors hover:border-primary/40 hover:bg-[var(--fill-2)] disabled:opacity-60"
+        >
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--card)] text-foreground shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-2)]">
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+          </span>
+          <span className="text-[13px] font-medium text-foreground">No photos yet</span>
+          <span className="max-w-xs text-[12px] leading-relaxed text-muted-foreground">
+            Before/after shots are great for reviews and disputes. Tap to add {kind} photos.
+          </span>
+        </button>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {groups.map((g) => {
             const list = photos.filter((p) => p.kind === g.key);
             if (!list.length) return null;
             return (
               <div key={g.key}>
-                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                  {g.label} ({list.length})
+                <p className="mb-2 flex items-center gap-2 text-[12px] font-medium text-muted-foreground">
+                  {g.label}
+                  <span className="tnum opacity-60">{list.length}</span>
                 </p>
                 <div className="grid grid-cols-3 gap-2">
-                  {list.map((p) => (
-                    <motion.button
-                      key={p.id}
-                      type="button"
-                      layout
-                      initial={{ opacity: 0, scale: 0.94 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      whileHover={{ y: -2 }}
-                      onClick={() => setLightbox(p)}
-                      className="group relative aspect-square overflow-hidden rounded-lg ring-1 ring-inset ring-[var(--line-2)]"
-                    >
-                      {p.dataUrl ? (
-                        <img
-                          src={p.dataUrl}
-                          alt={p.caption ?? `${g.label} photo`}
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full items-center justify-center bg-[var(--fill-2)] text-[10px] text-muted-foreground">
-                          missing
-                        </div>
-                      )}
-                    </motion.button>
-                  ))}
+                  {/* Only photos added after first paint animate in: a fresh
+                      upload is something you caused; the existing set is not. */}
+                  <AnimatePresence initial={false}>
+                    {list.map((p) => (
+                      <motion.button
+                        key={p.id}
+                        type="button"
+                        layout
+                        initial={{ opacity: 0, scale: 0.94 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.94 }}
+                        onClick={() => setLightbox(p)}
+                        className="relative aspect-square overflow-hidden rounded-[12px] bg-[var(--fill-2)] ring-1 ring-inset ring-[var(--line-2)] transition-[box-shadow] hover:ring-[var(--line-3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                      >
+                        {p.dataUrl ? (
+                          <img
+                            src={p.dataUrl}
+                            alt={p.caption ?? `${g.label} photo`}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-[11px] text-muted-foreground">
+                            Missing
+                          </div>
+                        )}
+                      </motion.button>
+                    ))}
+                  </AnimatePresence>
                 </div>
               </div>
             );
@@ -290,6 +323,9 @@ export function PhotoUploader({
         </div>
       )}
 
+      {/* Lightbox. `admin-theme` so the theme tokens (and the buttons) resolve
+          out here in <body>; it paints the theme's own ground, so a photo sits
+          on near-black in dark mode and soft grey in light. */}
       <Portal><AnimatePresence>
         {lightbox && (
           <motion.div
@@ -297,29 +333,32 @@ export function PhotoUploader({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setLightbox(null)}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-6"
+            className="admin-theme fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-6"
+            style={{ backgroundColor: "var(--background)" }}
           >
             <motion.div
-              initial={{ scale: 0.94 }}
+              initial={{ scale: 0.96 }}
               animate={{ scale: 1 }}
-              exit={{ scale: 0.96 }}
+              exit={{ scale: 0.97 }}
+              transition={{ type: "spring", stiffness: 520, damping: 38 }}
               onClick={(e) => e.stopPropagation()}
-              className="relative max-h-full max-w-3xl"
+              className="relative flex max-h-full w-full max-w-3xl flex-col"
             >
               {lightbox.dataUrl && (
                 <img
                   src={lightbox.dataUrl}
                   alt={lightbox.caption ?? "Vehicle photo"}
-                  className="max-h-[80vh] rounded-xl object-contain"
+                  className="mx-auto max-h-[78vh] rounded-[14px] object-contain ring-1 ring-[var(--line-1)]"
                 />
               )}
-              <div className="mt-3 flex items-center justify-between gap-3">
-                <span className="text-[12px] capitalize text-white/70">
-                  {lightbox.kind} · {Math.round(lightbox.size / 1024)} KB
-                </span>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                <Badge>
+                  <span className="capitalize">{lightbox.kind}</span>
+                  <span className="tnum text-muted-foreground">· {Math.round(lightbox.size / 1024)} KB</span>
+                </Badge>
                 <div className="flex gap-2">
                   <Button size="sm" variant="danger" onClick={() => remove(lightbox.id)}>
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                    <Trash2 className="h-3.5 w-3.5" /> Delete photo
                   </Button>
                   <Button size="sm" onClick={() => setLightbox(null)}>
                     <X className="h-3.5 w-3.5" /> Close

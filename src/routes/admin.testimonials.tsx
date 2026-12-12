@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { GripVertical, HelpCircle, MessageSquareQuote, Plus, Star, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, HelpCircle, MessageSquareQuote, Plus, Star, Trash2 } from "lucide-react";
 
 import {
   listAdminFaqs,
@@ -13,14 +13,18 @@ import {
 } from "@/lib/api/content.functions";
 import { EditorModal, FieldRow } from "@/components/admin/EditorModal";
 import {
+  Avatar,
+  Badge,
   Button,
   EmptyState,
   ErrorNote,
   Field,
-  GlassCard,
+  IconButton,
   PageHeader,
+  Section,
   Spinner,
   SuccessNote,
+  Toggle,
   ToggleChip,
   inputCls,
 } from "@/components/admin/ui";
@@ -45,6 +49,146 @@ const blank = (sortOrder: number): Item => ({
   sortOrder,
   createdAt: new Date().toISOString(),
 });
+
+// ------------------------------------------------------------------------
+// Local pieces. Both lists share the same row furniture, so it lives here
+// once rather than being copied into each list.
+// ------------------------------------------------------------------------
+
+/**
+ * Up/down arrows that set the homepage order. Buttons rather than drag and
+ * drop on purpose: they work the same with a thumb on a phone, a mouse, or
+ * the keyboard.
+ */
+function ReorderButtons({
+  name,
+  first,
+  last,
+  onMove,
+}: {
+  name: string;
+  first: boolean;
+  last: boolean;
+  onMove: (dir: -1 | 1) => void;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <IconButton size="sm" label={`Move ${name} up`} disabled={first} onClick={() => onMove(-1)}>
+        <ChevronUp className="h-3.5 w-3.5" />
+      </IconButton>
+      <IconButton size="sm" label={`Move ${name} down`} disabled={last} onClick={() => onMove(1)}>
+        <ChevronDown className="h-3.5 w-3.5" />
+      </IconButton>
+    </div>
+  );
+}
+
+/**
+ * One row in a reorderable list.
+ *
+ * Phones: arrows on the left, the text beside them, and the live/hidden chip
+ * and delete on a line of their own underneath, so the text keeps most of
+ * the width. From `sm`: one line, controls on the right.
+ *
+ * Rows don't stagger in on load; the presence around the list starts with
+ * `initial={false}`, so only a row you add, remove or move animates.
+ */
+function ContentRow({
+  muted,
+  reorder,
+  lead,
+  actions,
+  children,
+}: {
+  muted: boolean;
+  reorder: ReactNode;
+  lead: ReactNode;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <motion.li
+      layout
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.99 }}
+      transition={{ type: "spring", stiffness: 520, damping: 42 }}
+      className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 px-3 py-3 transition-colors hover:bg-[var(--fill-1)] sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:items-start sm:px-5 sm:py-3.5"
+    >
+      <div className="row-span-2 sm:row-span-1">{reorder}</div>
+      <div className={`hidden pt-1 sm:block ${muted ? "opacity-55" : ""}`}>{lead}</div>
+      <div className={`min-w-0 ${muted ? "opacity-55" : ""}`}>{children}</div>
+      <div className="col-start-2 flex items-center gap-1 sm:col-start-auto sm:pt-1">{actions}</div>
+    </motion.li>
+  );
+}
+
+/** Live/hidden chip plus delete, the same on both lists. */
+function RowActions({
+  active,
+  onToggle,
+  deleteLabel,
+  onDelete,
+}: {
+  active: boolean;
+  onToggle: (next: boolean) => void;
+  deleteLabel: string;
+  onDelete: () => void;
+}) {
+  return (
+    <>
+      <ToggleChip on={active} labels={["Live", "Hidden"]} onChange={onToggle} />
+      {/* Always visible: a delete that only appears on hover can't be
+          reached on a phone. Muted until pointed at. */}
+      <IconButton
+        size="sm"
+        label={deleteLabel}
+        onClick={onDelete}
+        className="hover:bg-destructive/10 hover:text-destructive"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </IconButton>
+    </>
+  );
+}
+
+function Stars({ rating, className = "h-3 w-3" }: { rating: number; className?: string }) {
+  return (
+    <span className="inline-flex items-center gap-0.5" aria-label={`${rating} out of 5 stars`}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Star
+          key={n}
+          className={`${className} ${n <= rating ? "fill-primary text-primary" : "text-[var(--line-3)]"}`}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** "12 / 1000" under a textarea, amber when close to the limit. */
+function Count({ n, max }: { n: number; max: number }) {
+  return (
+    <span
+      className={`tnum mt-1 block text-right text-[11px] ${
+        n > max * 0.9 ? "text-[var(--warning)]" : "text-muted-foreground"
+      }`}
+    >
+      {n} / {max}
+    </span>
+  );
+}
+
+/** "5 live · 1 hidden" for a Section's header. */
+function LiveCount({ live, total }: { live: number; total: number }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Badge tone="success">{live} live</Badge>
+      {total !== live && <Badge tone="neutral">{total - live} hidden</Badge>}
+    </div>
+  );
+}
+
+// ============================== Reviews =================================
 
 function Testimonials() {
   const [data, setData] = useState<Data | null>(null);
@@ -132,141 +276,114 @@ function Testimonials() {
   if (!data) return <Spinner label="Loading reviews…" />;
 
   const live = data.testimonials.filter((t) => t.active).length;
+  const openNew = () => {
+    setDraft(blank(data.testimonials.length));
+    setIsNew(true);
+  };
 
   return (
     <>
       <PageHeader
-        title="Homepage content"
+        title="Reviews & FAQ"
         subtitle="The reviews and the FAQ your customers read. Add, edit, reorder or hide any of them — the design doesn't change, only the words."
-        actions={
-          <Button
-            variant="primary"
-            onClick={() => {
-              setDraft(blank(data.testimonials.length));
-              setIsNew(true);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" /> Add review
-          </Button>
-        }
       />
 
-      <AnimatePresence>{ok && <SuccessNote>{ok}</SuccessNote>}</AnimatePresence>
-      {error && (
-        <div className="mb-4">
-          <ErrorNote>{error}</ErrorNote>
-        </div>
-      )}
+      {/* Notes for both lists land here, above everything. The wrapper takes
+          no space unless one is showing. */}
+      <div className="space-y-2 [&:not(:empty)]:mb-4">
+        <AnimatePresence>{ok && <SuccessNote>{ok}</SuccessNote>}</AnimatePresence>
+        {error && <ErrorNote>{error}</ErrorNote>}
+      </div>
 
-      <GlassCard className="mb-5 p-4">
-        <p className="text-[12.5px] text-muted-foreground">
-          <span className="font-semibold text-foreground">{live}</span> showing on the site
-          {data.testimonials.length !== live &&
-            ` · ${data.testimonials.length - live} hidden`}
-          . They appear in the order below.
-        </p>
-      </GlassCard>
-
-      {data.testimonials.length === 0 ? (
-        <EmptyState
-          icon={MessageSquareQuote}
-          title="No reviews yet"
-          body="Add what customers have told you. Real names and the car they drive make these far more convincing."
-          action={
-            <Button
-              variant="primary"
-              onClick={() => {
-                setDraft(blank(0));
-                setIsNew(true);
-              }}
-            >
+      <Section
+        flush
+        title="Reviews"
+        description="They appear on the homepage in the order below. Click one to edit it."
+        actions={
+          <>
+            {data.testimonials.length > 0 && (
+              <LiveCount live={live} total={data.testimonials.length} />
+            )}
+            <Button variant="primary" size="sm" onClick={openNew}>
               <Plus className="h-3.5 w-3.5" /> Add review
             </Button>
-          }
-        />
-      ) : (
-        <div className="space-y-2">
-          <AnimatePresence initial={false}>
-            {data.testimonials.map((t, i) => (
-              <motion.div
-                key={t.id}
-                layout
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i * 0.03, 0.25) } }}
-                exit={{ opacity: 0, scale: 0.99 }}
-                className={`group flex items-start gap-3 rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-4 py-3.5 ${
-                  t.active ? "" : "opacity-55"
-                }`}
-              >
-                <div className="flex flex-col items-center gap-0.5 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => move(t, -1)}
-                    disabled={i === 0}
-                    aria-label={`Move ${t.name} up`}
-                    className="rounded p-0.5 text-muted-foreground transition hover:text-foreground disabled:opacity-25"
-                  >
-                    ▲
-                  </button>
-                  <GripVertical className="h-3 w-3 text-muted-foreground/40" />
-                  <button
-                    type="button"
-                    onClick={() => move(t, 1)}
-                    disabled={i === data.testimonials.length - 1}
-                    aria-label={`Move ${t.name} down`}
-                    className="rounded p-0.5 text-muted-foreground transition hover:text-foreground disabled:opacity-25"
-                  >
-                    ▼
-                  </button>
-                </div>
-
-                <button
-                  type="button"
+          </>
+        }
+      >
+        {data.testimonials.length === 0 ? (
+          <div className="p-4 sm:p-5">
+            <EmptyState
+              icon={MessageSquareQuote}
+              title="No reviews yet"
+              body="Add what customers have told you. Real names and the car they drive make these far more convincing."
+              action={
+                <Button
+                  variant="primary"
                   onClick={() => {
-                    setDraft(t);
-                    setIsNew(false);
+                    setDraft(blank(0));
+                    setIsNew(true);
                   }}
-                  className="min-w-0 flex-1 text-left"
                 >
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="text-[13.5px] font-semibold text-foreground">{t.name}</span>
-                    {t.vehicle && (
-                      <span className="text-[11.5px] text-muted-foreground">{t.vehicle}</span>
-                    )}
-                    <span className="flex items-center gap-0.5">
-                      {Array.from({ length: t.rating }).map((_, s) => (
-                        <Star key={s} className="h-3 w-3 fill-primary text-primary" />
-                      ))}
-                    </span>
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
-                    {t.text}
-                  </p>
-                </button>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ToggleChip
-                    on={t.active}
-                    labels={["Live", "Hidden"]}
-                    onChange={async (next) => {
-                      await saveTestimonial({ data: { ...t, active: next } });
-                      await load();
-                    }}
-                  />
+                  <Plus className="h-3.5 w-3.5" /> Add review
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <ul className="divide-y divide-[var(--line-1)]">
+            <AnimatePresence initial={false}>
+              {data.testimonials.map((t, i) => (
+                <ContentRow
+                  key={t.id}
+                  muted={!t.active}
+                  reorder={
+                    <ReorderButtons
+                      name={t.name}
+                      first={i === 0}
+                      last={i === data.testimonials.length - 1}
+                      onMove={(dir) => move(t, dir)}
+                    />
+                  }
+                  lead={<Avatar name={t.name} />}
+                  actions={
+                    <RowActions
+                      active={t.active}
+                      onToggle={async (next) => {
+                        await saveTestimonial({ data: { ...t, active: next } });
+                        await load();
+                      }}
+                      deleteLabel={`Delete review from ${t.name}`}
+                      onDelete={() => del(t)}
+                    />
+                  }
+                >
                   <button
                     type="button"
-                    onClick={() => del(t)}
-                    aria-label={`Delete review from ${t.name}`}
-                    className="rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                    onClick={() => {
+                      setDraft(t);
+                      setIsNew(false);
+                    }}
+                    className="block w-full rounded-[10px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-[13.5px] font-semibold text-foreground">{t.name}</span>
+                      {t.vehicle && (
+                        <span className="text-[12px] text-muted-foreground">{t.vehicle}</span>
+                      )}
+                    </span>
+                    <span className="mt-1 block">
+                      <Stars rating={t.rating} />
+                    </span>
+                    <span className="mt-1.5 line-clamp-2 block text-[12.5px] leading-relaxed text-muted-foreground">
+                      {t.text}
+                    </span>
                   </button>
-                </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
-      )}
+                </ContentRow>
+              ))}
+            </AnimatePresence>
+          </ul>
+        )}
+      </Section>
 
       <EditorModal
         open={!!draft}
@@ -276,13 +393,17 @@ function Testimonials() {
           <>
             <Button onClick={() => setDraft(null)}>Cancel</Button>
             <Button variant="primary" loading={saving} onClick={save}>
-              Save
+              {isNew ? "Add review" : "Save changes"}
             </Button>
           </>
         }
       >
         {draft && (
           <>
+            {/* Validation messages are set on the page, which sits behind
+                this dialog; repeat them here so they're actually seen. */}
+            {error && <ErrorNote>{error}</ErrorNote>}
+
             <FieldRow>
               <Field label="Name" hint="First name and last initial reads well.">
                 <input
@@ -304,27 +425,33 @@ function Testimonials() {
               </Field>
             </FieldRow>
 
-            <Field label="Rating">
-              <div className="flex gap-1">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    aria-label={`${n} star${n === 1 ? "" : "s"}`}
-                    onClick={() => setDraft({ ...draft, rating: n })}
-                    className="rounded p-1 transition hover:scale-110"
-                  >
-                    <Star
-                      className={`h-5 w-5 ${
-                        n <= draft.rating
-                          ? "fill-primary text-primary"
-                          : "text-muted-foreground/40"
-                      }`}
-                    />
-                  </button>
-                ))}
+            <div>
+              <p className="mb-1.5 text-[12.5px] font-medium text-foreground/85">Rating</p>
+              <div className="flex items-center gap-3 rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] px-3 py-2">
+                <div className="flex gap-0.5" role="radiogroup" aria-label="Rating">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={n === draft.rating}
+                      aria-label={`${n} star${n === 1 ? "" : "s"}`}
+                      onClick={() => setDraft({ ...draft, rating: n })}
+                      className="rounded-full p-1 transition-transform active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                    >
+                      <Star
+                        className={`h-5 w-5 transition-colors ${
+                          n <= draft.rating
+                            ? "fill-primary text-primary"
+                            : "text-[var(--line-3)] hover:text-muted-foreground"
+                        }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+                <span className="tnum text-[12px] text-muted-foreground">{draft.rating} of 5</span>
               </div>
-            </Field>
+            </div>
 
             <Field label="What they said">
               <textarea
@@ -333,26 +460,22 @@ function Testimonials() {
                 maxLength={1000}
                 onChange={(e) => setDraft({ ...draft, text: e.target.value })}
               />
+              <Count n={draft.text.length} max={1000} />
             </Field>
 
-            <div className="flex items-center justify-between rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3.5 py-3">
-              <span className="text-[12.5px] text-foreground">
-                Show on the site
-                <span className="block text-[11px] text-muted-foreground">
-                  Hidden reviews are kept but don't appear on the homepage.
-                </span>
-              </span>
-              <ToggleChip
-                on={draft.active}
-                labels={["Live", "Hidden"]}
+            <div className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-3.5">
+              <Toggle
+                checked={draft.active}
                 onChange={(next) => setDraft({ ...draft, active: next })}
+                label="Show on the site"
+                hint="Hidden reviews are kept but don't appear on the homepage."
               />
             </div>
           </>
         )}
       </EditorModal>
 
-      <FaqSection onError={setError} onOk={flash} />
+      <FaqSection onError={setError} onOk={flash} error={error} />
     </>
   );
 }
@@ -370,7 +493,16 @@ const blankFaq = (sortOrder: number): FaqItem => ({
   createdAt: new Date().toISOString(),
 });
 
-function FaqSection({ onError, onOk }: { onError: (m: string) => void; onOk: (m: string) => void }) {
+function FaqSection({
+  onError,
+  onOk,
+  error,
+}: {
+  onError: (m: string) => void;
+  onOk: (m: string) => void;
+  /** The page's current error, repeated inside the dialog so it's seen. */
+  error?: string | null;
+}) {
   const [faqs, setFaqs] = useState<FaqItem[] | null>(null);
   const [draft, setDraft] = useState<FaqItem | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -442,134 +574,128 @@ function FaqSection({ onError, onOk }: { onError: (m: string) => void; onOk: (m:
     }
   };
 
+  const live = faqs?.filter((f) => f.active).length ?? 0;
+
   return (
     <>
-      <div className="mb-4 mt-10 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-[19px] font-bold tracking-tight text-foreground">FAQ</h2>
-          <p className="mt-1 text-[13px] text-muted-foreground">
-            The questions on your homepage. Same design, your words.
-          </p>
-        </div>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setDraft(blankFaq(faqs?.length ?? 0));
-            setIsNew(true);
-          }}
-        >
-          <Plus className="h-3.5 w-3.5" /> Add question
-        </Button>
-      </div>
-
-      {!faqs ? (
-        <p className="text-[13px] text-muted-foreground">Loading…</p>
-      ) : faqs.length === 0 ? (
-        <EmptyState
-          icon={HelpCircle}
-          title="No questions yet"
-          body="Answer what customers actually ask you and it saves you repeating yourself."
-          action={
+      <Section
+        flush
+        className="mt-4"
+        title="FAQ"
+        description="The questions on your homepage, numbered in the order they appear. Same design, your words."
+        actions={
+          <>
+            {faqs && faqs.length > 0 && <LiveCount live={live} total={faqs.length} />}
             <Button
               variant="primary"
+              size="sm"
               onClick={() => {
-                setDraft(blankFaq(0));
+                setDraft(blankFaq(faqs?.length ?? 0));
                 setIsNew(true);
               }}
             >
               <Plus className="h-3.5 w-3.5" /> Add question
             </Button>
-          }
-        />
-      ) : (
-        <div className="space-y-2">
-          <AnimatePresence initial={false}>
-            {faqs.map((f, i) => (
-              <motion.div
-                key={f.id}
-                layout
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i * 0.03, 0.25) } }}
-                exit={{ opacity: 0, scale: 0.99 }}
-                className={`group flex items-start gap-3 rounded-xl border border-[var(--line-1)] bg-[var(--fill-1)] px-4 py-3.5 ${
-                  f.active ? "" : "opacity-55"
-                }`}
-              >
-                <div className="flex flex-col items-center gap-0.5 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => move(f, -1)}
-                    disabled={i === 0}
-                    aria-label={`Move "${f.question}" up`}
-                    className="rounded p-0.5 text-muted-foreground transition hover:text-foreground disabled:opacity-25"
-                  >
-                    ▲
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => move(f, 1)}
-                    disabled={i === faqs.length - 1}
-                    aria-label={`Move "${f.question}" down`}
-                    className="rounded p-0.5 text-muted-foreground transition hover:text-foreground disabled:opacity-25"
-                  >
-                    ▼
-                  </button>
-                </div>
-
-                <button
-                  type="button"
+          </>
+        }
+      >
+        {!faqs ? (
+          <p className="px-5 py-6 text-[13px] text-muted-foreground sm:px-6">Loading…</p>
+        ) : faqs.length === 0 ? (
+          <div className="p-4 sm:p-5">
+            <EmptyState
+              icon={HelpCircle}
+              title="No questions yet"
+              body="Answer what customers actually ask you and it saves you repeating yourself."
+              action={
+                <Button
+                  variant="primary"
                   onClick={() => {
-                    setDraft(f);
-                    setIsNew(false);
+                    setDraft(blankFaq(0));
+                    setIsNew(true);
                   }}
-                  className="min-w-0 flex-1 text-left"
                 >
-                  <p className="text-[13.5px] font-semibold text-foreground">{f.question}</p>
-                  <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
-                    {f.answer}
-                  </p>
-                </button>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ToggleChip
-                    on={f.active}
-                    labels={["Live", "Hidden"]}
-                    onChange={async (next) => {
-                      await saveFaq({ data: { ...f, active: next } });
-                      await load();
-                    }}
-                  />
+                  <Plus className="h-3.5 w-3.5" /> Add question
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <ol className="divide-y divide-[var(--line-1)]">
+            <AnimatePresence initial={false}>
+              {faqs.map((f, i) => (
+                <ContentRow
+                  key={f.id}
+                  muted={!f.active}
+                  reorder={
+                    <ReorderButtons
+                      name={`"${f.question}"`}
+                      first={i === 0}
+                      last={i === faqs.length - 1}
+                      onMove={(dir) => move(f, dir)}
+                    />
+                  }
+                  lead={
+                    <span className="tnum flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-2)] text-[12px] font-semibold text-muted-foreground ring-1 ring-inset ring-[var(--line-1)]">
+                      {i + 1}
+                    </span>
+                  }
+                  actions={
+                    <RowActions
+                      active={f.active}
+                      onToggle={async (next) => {
+                        await saveFaq({ data: { ...f, active: next } });
+                        await load();
+                      }}
+                      deleteLabel={`Delete "${f.question}"`}
+                      onDelete={() => del(f)}
+                    />
+                  }
+                >
                   <button
                     type="button"
-                    onClick={() => del(f)}
-                    aria-label={`Delete "${f.question}"`}
-                    className="rounded-md p-1.5 text-muted-foreground opacity-0 transition hover:bg-destructive/15 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
+                    onClick={() => {
+                      setDraft(f);
+                      setIsNew(false);
+                    }}
+                    className="block w-full rounded-[10px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <span className="block text-[13.5px] font-semibold leading-snug text-foreground">
+                      {/* The number column is hidden on phones, so the
+                          position rides along with the question there. */}
+                      <span className="tnum mr-1.5 text-muted-foreground sm:hidden">{i + 1}.</span>
+                      {f.question}
+                    </span>
+                    <span className="mt-1 line-clamp-2 block text-[12.5px] leading-relaxed text-muted-foreground">
+                      {f.answer}
+                    </span>
                   </button>
-                </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
-      )}
+                </ContentRow>
+              ))}
+            </AnimatePresence>
+          </ol>
+        )}
+      </Section>
 
       <EditorModal
         open={!!draft}
         onClose={() => setDraft(null)}
         title={isNew ? "Add a question" : "Edit question"}
+        width="lg"
         footer={
           <>
             <Button onClick={() => setDraft(null)}>Cancel</Button>
             <Button variant="primary" loading={saving} onClick={save}>
-              Save
+              {isNew ? "Add question" : "Save changes"}
             </Button>
           </>
         }
       >
         {draft && (
           <>
-            <Field label="Question">
+            {error && <ErrorNote>{error}</ErrorNote>}
+
+            <Field label="Question" hint="Word it the way a customer would ask it.">
               <input
                 className={inputCls}
                 value={draft.question}
@@ -585,18 +711,34 @@ function FaqSection({ onError, onOk }: { onError: (m: string) => void; onOk: (m:
                 maxLength={2000}
                 onChange={(e) => setDraft({ ...draft, answer: e.target.value })}
               />
+              <Count n={draft.answer.length} max={2000} />
             </Field>
-            <div className="flex items-center justify-between rounded-lg border border-[var(--line-2)] bg-[var(--fill-1)] px-3.5 py-3">
-              <span className="text-[12.5px] text-foreground">
-                Show on the site
-                <span className="block text-[11px] text-muted-foreground">
-                  Hidden questions are kept but don't appear on the homepage.
-                </span>
-              </span>
-              <ToggleChip
-                on={draft.active}
-                labels={["Live", "Hidden"]}
+
+            {/* How the open question reads on the homepage, so a long answer
+                is caught here rather than on the live site. */}
+            {(draft.question.trim() || draft.answer.trim()) && (
+              <div className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-3.5">
+                <p className="mb-2 text-[12px] font-medium text-muted-foreground">Preview</p>
+                <div className="rounded-[10px] bg-[var(--card)] px-4 py-3 shadow-[var(--edge-light)] ring-1 ring-inset ring-[var(--line-1)]">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-[13.5px] font-semibold text-foreground">
+                      {draft.question || "Your question"}
+                    </p>
+                    <ChevronUp className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-line text-[12.5px] leading-relaxed text-muted-foreground">
+                    {draft.answer || "Your answer"}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-[10px] bg-[var(--card)] shadow-[var(--shadow-card)] p-3.5">
+              <Toggle
+                checked={draft.active}
                 onChange={(next) => setDraft({ ...draft, active: next })}
+                label="Show on the site"
+                hint="Hidden questions are kept but don't appear on the homepage."
               />
             </div>
           </>

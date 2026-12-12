@@ -1,17 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Package, Pencil, Plus, Trash2, X } from "lucide-react";
+import { CalendarClock, Clock, Loader2, Package, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { listCatalog } from "@/lib/api/admin.functions";
+import { EditorModal, FieldRow } from "./EditorModal";
 import {
-  Portal,
   Button,
   EmptyState,
   ErrorNote,
   Field,
-  GlassCard,
-  Spinner,
+  IconButton,
+  PageHeader,
+  Section,
   SuccessNote,
+  Th,
+  Toggle,
   ToggleChip,
   hours,
   inputCls,
@@ -21,6 +24,11 @@ import {
 // One editor drives both /admin/services and /admin/addons — they're the
 // same shape (title, blurb, price, duration, active) with different labels
 // and a different save/delete pair.
+//
+// Layout (2026-12 redesign): the editor owns the page header, because the
+// primary "New …" action lives there and opens this component's dialog.
+// Items are a dense table on desktop and stacked rows on phones, so price,
+// next-season price, duration and live/hidden read without opening anything.
 
 export type CatalogItem = {
   id: string;
@@ -41,6 +49,8 @@ export type CatalogItem = {
 
 type Props = {
   kind: "service" | "addon";
+  /** Page title and subtitle; the add button is placed in this header. */
+  header: { title: string; subtitle: string };
   labels: {
     titleField: string;
     detailField: string;
@@ -75,7 +85,17 @@ function slugify(s: string): string {
     .slice(0, 40);
 }
 
-export function CatalogEditor({ kind, labels, onSave, onDelete }: Props) {
+/** "1.5 hr", or a plain note for add-ons that don't extend the job. */
+function durationLabel(minutes: number): string {
+  return minutes > 0 ? hours(minutes) : "No extra time";
+}
+
+/** A next-season price worth showing: set, and different from today's. */
+function hasNextPrice(item: CatalogItem): item is CatalogItem & { nextPrice: number } {
+  return item.nextPrice != null && item.nextPrice !== item.price;
+}
+
+export function CatalogEditor({ kind, header, labels, onSave, onDelete }: Props) {
   const [items, setItems] = useState<CatalogItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -173,120 +193,251 @@ export function CatalogEditor({ kind, labels, onSave, onDelete }: Props) {
     }
   };
 
-  if (!items && !error) return <Spinner label="Loading…" />;
+  const openNew = () => {
+    setDraft(blank(items?.length ?? 0));
+    setIsNew(true);
+  };
+  const openEdit = (item: CatalogItem) => {
+    setDraft(item);
+    setIsNew(false);
+  };
+
+  const isService = kind === "service";
+  const noun = isService ? "package" : "add-on";
+  const liveCount = items?.filter((i) => i.active).length ?? 0;
+  const hiddenCount = (items?.length ?? 0) - liveCount;
 
   return (
     <>
-      <div className="mb-5 flex justify-end">
-        <Button
-          variant="primary"
-          onClick={() => {
-            setDraft(blank(items?.length ?? 0));
-            setIsNew(true);
-          }}
-        >
-          <Plus className="h-4 w-4" /> {labels.addButton}
-        </Button>
-      </div>
+      <PageHeader
+        title={header.title}
+        subtitle={header.subtitle}
+        actions={
+          <Button variant="primary" onClick={openNew}>
+            <Plus className="h-4 w-4" /> {labels.addButton}
+          </Button>
+        }
+      />
 
+      {/* The dialog has its own copy of the error; this one covers toggles
+          and deletes, which happen with no dialog open. */}
       <AnimatePresence>
-        {error && <ErrorNote>{error}</ErrorNote>}
-        {saved && <SuccessNote>{saved}</SuccessNote>}
+        {error && !draft && (
+          <div className="mb-4">
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        )}
+        {saved && (
+          <div className="mb-4">
+            <SuccessNote>{saved}</SuccessNote>
+          </div>
+        )}
       </AnimatePresence>
 
       {items && items.length === 0 ? (
-        <div className="mt-5">
-          <EmptyState icon={Package} title={labels.emptyTitle} body={labels.emptyBody} />
-        </div>
-      ) : (
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          <AnimatePresence initial={false}>
-            {items?.map((item, i) => (
-              <motion.div
-                key={item.id}
-                layout
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i * 0.05, 0.3) } }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                whileHover={{ y: -4 }}
-                className={`liquid-glass flex flex-col rounded-2xl p-5 transition-opacity ${item.active ? "" : "opacity-60"}`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <p className="min-w-0 truncate text-[15px] font-bold tracking-tight text-foreground">
-                    {item.title}
-                  </p>
-                  <ToggleChip on={item.active} onChange={() => toggleActive(item)} />
-                </div>
-
-                {/* Sentence case, normal tracking — the old uppercase+wide
-                    treatment made these read as labels, not descriptions. */}
-                <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">
-                  {item.detail || "No description"}
-                </p>
-
-                <div className="mt-4 flex items-baseline gap-2.5">
-                  <span className="tnum text-[22px] font-bold leading-none text-primary">
-                    {kind === "addon" ? "+" : ""}
-                    {money(item.price)}
-                  </span>
-                  {item.nextPrice != null && item.nextPrice !== item.price && (
-                    <span className="tnum text-[12px] text-muted-foreground">
-                      → {money(item.nextPrice)} next season
-                    </span>
-                  )}
-                  <span className="tnum text-[12px] text-muted-foreground">
-                    {hours(item.durationMinutes)}
-                  </span>
-                </div>
-
-                <div className="mt-4 flex gap-2 border-t border-[var(--line-1)] pt-3">
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setDraft(item);
-                      setIsNew(false);
-                    }}
-                  >
-                    <Pencil className="h-3.5 w-3.5" /> Edit
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => remove(item)}>
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
-      )}
-
-      <Portal><AnimatePresence>
-        {draft && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setDraft(null)}
-            className="admin-theme fixed inset-0 z-[60] flex items-center justify-center p-4"
-            style={{ backgroundColor: "rgb(0 0 0 / 0.6)", backdropFilter: "blur(3px)" }}
-          >
-            <motion.div
-              initial={{ scale: 0.95, y: 20 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.97, y: 10 }}
-              transition={{ type: "spring", stiffness: 240, damping: 26 }}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[88vh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[var(--line-2)] bg-[var(--card)] p-6"
-            >
-              <div className="flex items-start justify-between">
-                <h2 className="text-lg font-bold tracking-tight text-foreground">
-                  {isNew ? labels.addButton : `Edit ${draft.title}`}
-                </h2>
-                <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
-                  <X className="h-4 w-4" />
-                </Button>
+        <EmptyState
+          icon={Package}
+          title={labels.emptyTitle}
+          body={labels.emptyBody}
+          action={
+            <Button variant="primary" onClick={openNew}>
+              <Plus className="h-4 w-4" /> {labels.addButton}
+            </Button>
+          }
+        />
+      ) : !items && error ? null : (
+        <Section
+          flush
+          title={isService ? "Packages" : "All add-ons"}
+          description={
+            items
+              ? `${liveCount} live${hiddenCount ? `, ${hiddenCount} hidden` : ""} · click a ${noun} to edit it`
+              : undefined
+          }
+        >
+          {!items ? (
+            // Loading inside the card rather than a full-page spinner, so the
+            // header and the sections below don't jump when the list lands.
+            <div className="flex min-h-[220px] items-center justify-center gap-2 text-[13px] text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+            </div>
+          ) : (
+            <>
+              {/* Desktop: a dense table. */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full border-collapse">
+                  <thead>
+                    <tr>
+                      <Th className="pl-6">{isService ? "Package" : "Add-on"}</Th>
+                      <Th className="text-right">Price</Th>
+                      {isService && <Th className="text-right">Next season</Th>}
+                      <Th className="text-right">{isService ? "Duration" : "Adds"}</Th>
+                      <Th>Status</Th>
+                      <Th className="pr-6 text-right">
+                        <span className="sr-only">Actions</span>
+                      </Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <AnimatePresence initial={false}>
+                      {items.map((item) => (
+                        <motion.tr
+                          key={item.id}
+                          layout
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          onClick={() => openEdit(item)}
+                          className="cursor-pointer border-b border-[var(--line-1)] transition-colors last:border-0 hover:bg-[var(--fill-1)]"
+                        >
+                          <td className="max-w-0 py-3 pl-6 pr-4 align-middle">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEdit(item);
+                              }}
+                              className="block w-full min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-md"
+                            >
+                              <span
+                                className={`block truncate text-[13.5px] font-semibold ${
+                                  item.active ? "text-foreground" : "text-muted-foreground"
+                                }`}
+                              >
+                                {item.title}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
+                                {item.detail || "No description"}
+                              </span>
+                            </button>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right align-middle">
+                            <span className="tnum text-[14px] font-semibold tracking-[-0.03em] text-foreground">
+                              {kind === "addon" ? "+" : ""}
+                              {money(item.price)}
+                            </span>
+                          </td>
+                          {isService && (
+                            <td className="whitespace-nowrap px-4 py-3 text-right align-middle">
+                              {hasNextPrice(item) ? (
+                                <span className="tnum text-[13px] font-medium text-foreground">
+                                  {money(item.nextPrice)}
+                                  <span
+                                    className={`ml-1.5 text-[11.5px] ${
+                                      item.nextPrice > item.price
+                                        ? "text-muted-foreground"
+                                        : "text-[var(--success)]"
+                                    }`}
+                                  >
+                                    {item.nextPrice > item.price ? "+" : "−"}
+                                    {money(Math.abs(item.nextPrice - item.price))}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="text-[12.5px] text-muted-foreground">
+                                  No change
+                                </span>
+                              )}
+                            </td>
+                          )}
+                          <td className="tnum whitespace-nowrap px-4 py-3 text-right align-middle text-[13px] text-muted-foreground">
+                            {durationLabel(item.durationMinutes)}
+                          </td>
+                          <td className="px-4 py-3 align-middle">
+                            <ToggleChip on={item.active} onChange={() => toggleActive(item)} />
+                          </td>
+                          <td className="py-3 pl-4 pr-6 align-middle">
+                            <RowActions
+                              title={item.title}
+                              onEdit={() => openEdit(item)}
+                              onDelete={() => remove(item)}
+                            />
+                          </td>
+                        </motion.tr>
+                      ))}
+                    </AnimatePresence>
+                  </tbody>
+                </table>
               </div>
 
-              <div className="mt-5 space-y-4">
+              {/* Phones: one stacked row per item, facts on a second line. */}
+              <ul className="md:hidden">
+                <AnimatePresence initial={false}>
+                  {items.map((item) => (
+                    <motion.li
+                      key={item.id}
+                      layout
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      onClick={() => openEdit(item)}
+                      className="flex cursor-pointer items-start gap-3 border-b border-[var(--line-1)] px-5 py-3.5 transition-colors last:border-0 hover:bg-[var(--fill-1)]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-[13.5px] font-semibold ${
+                            item.active ? "text-foreground" : "text-muted-foreground"
+                          }`}
+                        >
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                          {item.detail || "No description"}
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
+                          <span className="tnum text-[14px] font-semibold tracking-[-0.03em] text-foreground">
+                            {kind === "addon" ? "+" : ""}
+                            {money(item.price)}
+                          </span>
+                          {hasNextPrice(item) && (
+                            <span className="tnum inline-flex items-center gap-1">
+                              <CalendarClock className="h-3 w-3" />
+                              {money(item.nextPrice)} next season
+                            </span>
+                          )}
+                          <span className="tnum inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            {durationLabel(item.durationMinutes)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-2">
+                        <ToggleChip on={item.active} onChange={() => toggleActive(item)} />
+                        <RowActions
+                          title={item.title}
+                          onEdit={() => openEdit(item)}
+                          onDelete={() => remove(item)}
+                        />
+                      </div>
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
+              </ul>
+            </>
+          )}
+        </Section>
+      )}
+
+      <EditorModal
+        open={!!draft}
+        onClose={() => setDraft(null)}
+        width={isService ? "lg" : "md"}
+        title={isNew ? labels.addButton : `Edit ${draft?.title ?? ""}`}
+        footer={
+          <>
+            <Button onClick={() => setDraft(null)}>Cancel</Button>
+            <Button variant="primary" loading={busy} onClick={save}>
+              {isNew ? `Add ${noun}` : "Save changes"}
+            </Button>
+          </>
+        }
+      >
+        {draft && (
+          <>
+            <AnimatePresence>{error && <ErrorNote>{error}</ErrorNote>}</AnimatePresence>
+
+            <FormGroup title="Basics">
+              <FieldRow>
                 <Field label={labels.titleField}>
                   <input
                     className={inputCls}
@@ -303,110 +454,163 @@ export function CatalogEditor({ kind, labels, onSave, onDelete }: Props) {
                     onChange={(e) => setDraft({ ...draft, detail: e.target.value })}
                   />
                 </Field>
-                <div className="grid grid-cols-2 gap-4">
-                  <Field label="Price ($)">
+              </FieldRow>
+            </FormGroup>
+
+            <FormGroup
+              title={isService ? "Price and time" : "Price and time added"}
+              description={
+                isService ? undefined : "Added on top of whichever package the customer picks."
+              }
+            >
+              <FieldRow>
+                <Field label="Price ($)">
+                  <input
+                    className={inputCls}
+                    type="number"
+                    min={0}
+                    value={draft.price}
+                    onChange={(e) => setDraft({ ...draft, price: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Minutes" hint="Blocks this much calendar time.">
+                  <input
+                    className={inputCls}
+                    type="number"
+                    min={kind === "service" ? 15 : 0}
+                    step={15}
+                    value={draft.durationMinutes}
+                    onChange={(e) =>
+                      setDraft({ ...draft, durationMinutes: Number(e.target.value) })
+                    }
+                  />
+                </Field>
+              </FieldRow>
+              {kind === "service" && (
+                <FieldRow>
+                  <Field
+                    label="Next season price ($)"
+                    hint="Takes over on the date set under Next season prices. Leave blank to keep the current price."
+                  >
                     <input
                       className={inputCls}
                       type="number"
                       min={0}
-                      value={draft.price}
-                      onChange={(e) => setDraft({ ...draft, price: Number(e.target.value) })}
-                    />
-                  </Field>
-                  <Field label="Minutes" hint="Blocks this much calendar time.">
-                    <input
-                      className={inputCls}
-                      type="number"
-                      min={kind === "service" ? 15 : 0}
-                      step={15}
-                      value={draft.durationMinutes}
+                      step="1"
+                      value={draft.nextPrice ?? ""}
+                      placeholder="No change"
                       onChange={(e) =>
-                        setDraft({ ...draft, durationMinutes: Number(e.target.value) })
+                        setDraft({
+                          ...draft,
+                          nextPrice: e.target.value === "" ? null : Number(e.target.value),
+                        })
                       }
                     />
                   </Field>
-                </div>
-                {kind === "service" && (
-                  <>
-                    <Field
-                      label="Next season price ($)"
-                      hint="Takes over on the date set under Next season prices. Leave blank to keep the current price."
-                    >
-                      <input
-                        className={inputCls}
-                        type="number"
-                        min={0}
-                        step="1"
-                        value={draft.nextPrice ?? ""}
-                        placeholder="No change"
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            nextPrice: e.target.value === "" ? null : Number(e.target.value),
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field
-                      label="Product cost per job ($)"
-                      hint="Roughly what the chemicals and pads cost you. Drives the margin estimate on Finance — leave at 0 to skip it."
-                    >
-                      <input
-                        className={inputCls}
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={draft.materialCost ?? 0}
-                        onChange={(e) =>
-                          setDraft({ ...draft, materialCost: Number(e.target.value) })
-                        }
-                      />
-                    </Field>
-                    <Field
-                      label="Description"
-                      hint="Shown on the homepage card and under the name when booking."
-                    >
-                      <textarea
-                        className={`${inputCls} min-h-[80px] resize-y`}
-                        value={draft.description ?? ""}
-                        maxLength={600}
-                        onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                      />
-                    </Field>
-                    <Field label="Feature pills" hint="One per line. Shown as small pills.">
-                      <textarea
-                        className={`${inputCls} min-h-[90px] resize-y`}
-                        value={(draft.features ?? []).join("\n")}
-                        placeholder={"Foam pre-soak\nTwo-bucket hand wash"}
-                        onChange={(e) =>
-                          setDraft({ ...draft, features: e.target.value.split("\n") })
-                        }
-                      />
-                    </Field>
-                  </>
-                )}
+                  <Field
+                    label="Product cost per job ($)"
+                    hint="Roughly what the chemicals and pads cost you. Drives the margin estimate on Finance — leave at 0 to skip it."
+                  >
+                    <input
+                      className={inputCls}
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={draft.materialCost ?? 0}
+                      onChange={(e) => setDraft({ ...draft, materialCost: Number(e.target.value) })}
+                    />
+                  </Field>
+                </FieldRow>
+              )}
+            </FormGroup>
 
-                <label className="flex items-center gap-2.5 text-sm text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={draft.active}
-                    onChange={(e) => setDraft({ ...draft, active: e.target.checked })}
-                    className="h-4 w-4 rounded border-border accent-[var(--primary)]"
+            {kind === "service" && (
+              <FormGroup title="On the website">
+                <Field
+                  label="Description"
+                  hint="Shown on the homepage card and under the name when booking."
+                >
+                  <textarea
+                    className={`${inputCls} min-h-[80px] resize-y`}
+                    value={draft.description ?? ""}
+                    maxLength={600}
+                    onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                   />
-                  Offer this on the booking form
-                </label>
-              </div>
+                </Field>
+                <Field label="Feature pills" hint="One per line. Shown as small pills.">
+                  <textarea
+                    className={`${inputCls} min-h-[90px] resize-y`}
+                    value={(draft.features ?? []).join("\n")}
+                    placeholder={"Foam pre-soak\nTwo-bucket hand wash"}
+                    onChange={(e) => setDraft({ ...draft, features: e.target.value.split("\n") })}
+                  />
+                </Field>
+              </FormGroup>
+            )}
 
-              <div className="mt-6 flex justify-end gap-2">
-                <Button onClick={() => setDraft(null)}>Cancel</Button>
-                <Button variant="primary" loading={busy} onClick={save}>
-                  Save
-                </Button>
-              </div>
-            </motion.div>
-          </motion.div>
+            <div className="rounded-[12px] border border-[var(--line-1)] bg-[var(--card)] px-4 py-3.5">
+              <Toggle
+                checked={draft.active}
+                onChange={(next) => setDraft({ ...draft, active: next })}
+                label="Offer this on the booking form"
+                hint={`Hidden ${noun}s stay here and on past bookings, but customers can't pick them.`}
+              />
+            </div>
+          </>
         )}
-      </AnimatePresence></Portal>
+      </EditorModal>
     </>
+  );
+}
+
+/**
+ * A titled group of fields inside the dialog. The dialog stacks its children
+ * with space-y-4; this adds a heading and a hairline so a long form reads as
+ * three or four short ones.
+ */
+function FormGroup({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-4 border-t border-[var(--line-1)] pt-4 first:border-0 first:pt-0">
+      <div>
+        <p className="text-[13px] font-semibold text-foreground">{title}</p>
+        {description && <p className="mt-0.5 text-[12px] text-muted-foreground">{description}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Edit / delete icons at the end of a row. Clicks don't reach the row. */
+function RowActions({
+  title,
+  onEdit,
+  onDelete,
+}: {
+  title: string;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
+      <IconButton label={`Edit ${title}`} size="sm" onClick={onEdit}>
+        <Pencil className="h-3.5 w-3.5" />
+      </IconButton>
+      <IconButton
+        label={`Delete ${title}`}
+        size="sm"
+        onClick={onDelete}
+        className="hover:bg-destructive/10 hover:text-destructive"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </IconButton>
+    </div>
   );
 }
