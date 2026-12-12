@@ -2,8 +2,12 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { removeAddOn, saveAddOn } from "@/lib/api/admin.functions";
 import { CatalogEditor } from "@/components/admin/CatalogEditor";
+import { listCatalog } from "@/lib/api/admin.functions";
+import { adminLoader, adminRoute } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/addons")({
+  ...adminRoute,
+  loader: adminLoader(() => listCatalog()),
   component: AddOns,
 });
 
@@ -12,6 +16,7 @@ export const Route = createFileRoute("/admin/addons")({
 function AddOns() {
   return (
     <CatalogEditor
+      preloaded={Route.useLoaderData()}
       kind="addon"
       header={{
         title: "Add-ons",

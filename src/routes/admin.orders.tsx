@@ -29,8 +29,11 @@ import {
   prettyDate,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/orders")({
+  ...adminRoute,
+  loader: adminLoader(() => listOrders()),
   component: Orders,
 });
 
@@ -67,18 +70,17 @@ function Orders() {
   const [filter, setFilter] = useState<"all" | PayStatus>("all");
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof listOrders>>) => {
     try {
-      setData(await listOrders());
+      setData((given ?? (await listOrders())));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load orders.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

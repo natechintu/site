@@ -18,8 +18,11 @@ import {
   inputCls,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, freshValue, useSkipFirst } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/pages")({
+  ...adminRoute,
+  loader: adminLoader(() => getSitePages()),
   component: SitePages,
 });
 
@@ -40,13 +43,16 @@ function providerOf(url: string): string {
 }
 
 function SitePages() {
-  const [d, setD] = useState<Data | null>(null);
+  const pre = Route.useLoaderData();
+  const [d, setD] = useState<Data | null>(() => freshValue(pre));
   const [tab, setTab] = useState<Tab>("privacy");
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const skipFirst = useSkipFirst(pre);
 
   useEffect(() => {
+    if (skipFirst()) return;
     getSitePages()
       .then(setD)
       .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load."));

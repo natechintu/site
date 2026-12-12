@@ -46,8 +46,11 @@ import {
   inputCls,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/seo")({
+  ...adminRoute,
+  loader: adminLoader(() => Promise.all([getAdminSettings(), listAdminGallery()])),
   component: Seo,
 });
 
@@ -139,9 +142,9 @@ function Seo() {
   const [busy, setBusy] = useState(false);
   const [area, setArea] = useState<Area>("search");
 
-  const load = async () => {
+  const loadWith = async (given?: [Awaited<ReturnType<typeof getAdminSettings>>, Awaited<ReturnType<typeof listAdminGallery>>]) => {
     try {
-      const [set, gal] = await Promise.all([getAdminSettings(), listAdminGallery()]);
+      const [set, gal] = (given ?? (await Promise.all([getAdminSettings(), listAdminGallery()])));
       setS(set.settings);
       setPairs(gal.pairs);
       setError(null);
@@ -149,10 +152,9 @@ function Seo() {
       setError(e instanceof Error ? e.message : "Failed to load.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

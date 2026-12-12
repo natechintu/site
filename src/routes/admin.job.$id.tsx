@@ -32,6 +32,7 @@ import { setBookingStatus } from "@/lib/api/admin.functions";
 import { Button, ErrorNote, Spinner, money } from "@/components/admin/ui";
 import { PhotoUploader } from "@/components/admin/PhotoUploader";
 import { PACKAGE_LAYERS, clock, duration, fmt, jobColor, toMinutes, vehicleLine } from "@/components/admin/calendar/model";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 /*
   Job mode: one booking, start to finish, on the driveway. Built for a phone
@@ -56,6 +57,8 @@ import { PACKAGE_LAYERS, clock, duration, fmt, jobColor, toMinutes, vehicleLine 
 */
 
 export const Route = createFileRoute("/admin/job/$id")({
+  ...adminRoute,
+  loader: adminLoader(({ params }: { params: { id: string } }) => getJob({ data: { id: params.id } })),
   component: JobPage,
 });
 
@@ -86,9 +89,9 @@ function JobPage() {
   const [method, setMethod] = useState<string | null>(null);
   const [justFinished, setJustFinished] = useState(false);
 
-  const load = useCallback(async () => {
+  const loadWith = useCallback(async (given?: Job) => {
     try {
-      const j = await getJob({ data: { id } });
+      const j = given ?? (await getJob({ data: { id } }));
       setJob(j);
       setDone(j.booking.jobChecklist ?? []);
       // Resume where it was left. A finished job opens on its summary.
@@ -97,7 +100,8 @@ function JobPage() {
       setError(e instanceof Error ? e.message : "Couldn't load this job.");
     }
   }, [id]);
-  useEffect(() => void load(), [load]);
+  const load = useCallback(() => loadWith(), [loadWith]);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const running = Boolean(job?.booking.jobStartedAt) && !job?.booking.jobFinishedAt && job?.booking.status !== "completed";
   useWakeLock(running);

@@ -55,8 +55,11 @@ import {
   inputCls,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/integrations")({
+  ...adminRoute,
+  loader: adminLoader(() => getIntegrations()),
   component: Integrations,
 });
 
@@ -81,9 +84,9 @@ function Integrations() {
     setTimeout(() => setOk(null), 4000);
   };
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof getIntegrations>>) => {
     try {
-      const res = await getIntegrations();
+      const res = (given ?? (await getIntegrations()));
       setData(res);
       setClientId(res.google.clientId);
       setError(null);
@@ -91,10 +94,9 @@ function Integrations() {
       setError(e instanceof Error ? e.message : "Failed to load.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   // Google redirects back here with ?code=… — finish the handshake, then
   // strip the code from the URL so a refresh can't replay it.

@@ -82,8 +82,11 @@ import {
   prettyDate,
   time12h,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/appointments")({
+  ...adminRoute,
+  loader: adminLoader(() => listAppointments()),
   component: Appointments,
 });
 
@@ -154,15 +157,16 @@ function Appointments() {
   const [creating, setCreating] = useState(false);
   const [photoRefresh, setPhotoRefresh] = useState(0);
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof listAppointments>>) => {
     try {
-      const res = await listAppointments();
+      const res = (given ?? (await listAppointments()));
       setRows(res.bookings);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load appointments.");
     }
   };
+  const load = () => loadWith();
 
   // Assignment options. Loaded separately so a failure here can never stop
   // the appointments list itself from rendering.
@@ -180,9 +184,7 @@ function Appointments() {
     })();
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   // The itemised breakdown is per-booking, so it's fetched when one is
   // opened rather than for every row in the list.

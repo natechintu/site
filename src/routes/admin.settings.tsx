@@ -22,6 +22,7 @@ import {
   Spinner,
   inputCls,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, freshValue, useSkipFirst } from "@/components/admin/preload";
 
 /**
  * The zones a mobile detailer in North America plausibly works in, plus UTC.
@@ -57,6 +58,8 @@ function formatNow(timeZone: string): string {
 }
 
 export const Route = createFileRoute("/admin/settings")({
+  ...adminRoute,
+  loader: adminLoader(() => getAdminSettings()),
   component: SettingsPage,
 });
 
@@ -81,13 +84,16 @@ const TABS: { value: TabId; label: string; icon: React.ComponentType<{ className
 ];
 
 function SettingsPage() {
-  const [s, setS] = useState<Settings | null>(null);
+  const pre = Route.useLoaderData();
+  const [s, setS] = useState<Settings | null>(() => freshValue(pre)?.settings ?? null);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<TabId>("business");
+  const skipFirst = useSkipFirst(pre);
 
   useEffect(() => {
+    if (skipFirst()) return;
     getAdminSettings()
       .then((r) => setS(r.settings))
       .catch((e) => setError(e instanceof Error ? e.message : "Failed to load."));

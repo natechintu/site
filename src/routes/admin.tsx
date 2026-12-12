@@ -35,6 +35,7 @@ import logo from "@/assets/logo.png";
 import { getMe, logout } from "@/lib/api/auth.functions";
 import { useAdminTheme } from "@/components/admin/theme";
 import { BottomNav } from "@/components/admin/BottomNav";
+import { RouteProgress } from "@/components/admin/RouteProgress";
 import { getAvatars } from "@/lib/api/content.functions";
 import type { PublicUser } from "@/lib/auth.server";
 
@@ -504,6 +505,7 @@ function AdminLayout() {
     // device's "reduce motion" setting (the CSS loops already did).
     <MotionConfig reducedMotion="user">
       <div ref={themeRef} className="admin-theme relative flex min-h-screen">
+        <RouteProgress />
         {/* Desktop sidebar, directly on the ground colour. */}
         {/* Desktop sidebar: a floating grey card inset from the window, as in
             BoardUI. */}

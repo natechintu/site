@@ -43,8 +43,11 @@ import {
   inputCls,
   money,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/assets")({
+  ...adminRoute,
+  loader: adminLoader(() => listAdminAssets()),
   component: Assets,
 });
 
@@ -96,17 +99,16 @@ function Assets() {
   // View-only search over the current tab.
   const [query, setQuery] = useState("");
 
-  const load = useCallback(async () => {
+  const loadWith = useCallback(async (given?: Awaited<ReturnType<typeof listAdminAssets>>) => {
     try {
-      setData(await listAdminAssets());
+      setData((given ?? (await listAdminAssets())));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load.");
     }
   }, []);
+  const load = useCallback(() => loadWith(), [loadWith]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

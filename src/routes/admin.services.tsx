@@ -12,11 +12,15 @@ import {
   saveTravelFee,
 } from "@/lib/api/admin.functions";
 import { CatalogEditor } from "@/components/admin/CatalogEditor";
+import { listCatalog } from "@/lib/api/admin.functions";
 import { getCatalog } from "@/lib/api/booking.functions";
 import { clearServiceImage, getServiceImages, setServiceImage } from "@/lib/api/content.functions";
 import { Badge, Button, Section, SettingsRow, inputCls } from "@/components/admin/ui";
+import { adminLoader, adminRoute } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/services")({
+  ...adminRoute,
+  loader: adminLoader(() => listCatalog()),
   component: Services,
 });
 
@@ -28,6 +32,7 @@ function Services() {
   return (
     <>
       <CatalogEditor
+        preloaded={Route.useLoaderData()}
         kind="service"
         header={{
           title: "Services",

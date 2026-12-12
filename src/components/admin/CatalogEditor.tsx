@@ -3,6 +3,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { CalendarClock, Clock, Loader2, Package, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { listCatalog } from "@/lib/api/admin.functions";
+import { usePreloaded, type Preloaded } from "./preload";
+
+export type Catalog = Awaited<ReturnType<typeof listCatalog>>;
 import { EditorModal, FieldRow } from "./EditorModal";
 import {
   Button,
@@ -61,6 +64,8 @@ type Props = {
   };
   onSave: (item: CatalogItem) => Promise<unknown>;
   onDelete: (id: string) => Promise<unknown>;
+  /** The catalog from the route loader, when it has it. */
+  preloaded?: Preloaded<Catalog>;
 };
 
 const blank = (sortOrder: number): CatalogItem => ({
@@ -95,7 +100,7 @@ function hasNextPrice(item: CatalogItem): item is CatalogItem & { nextPrice: num
   return item.nextPrice != null && item.nextPrice !== item.price;
 }
 
-export function CatalogEditor({ kind, header, labels, onSave, onDelete }: Props) {
+export function CatalogEditor({ kind, header, labels, onSave, onDelete, preloaded }: Props) {
   const [items, setItems] = useState<CatalogItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -103,9 +108,9 @@ export function CatalogEditor({ kind, header, labels, onSave, onDelete }: Props)
   const [isNew, setIsNew] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const load = async (given?: Catalog) => {
     try {
-      const res = await listCatalog();
+      const res = given ?? (await listCatalog());
       const source = kind === "service" ? res.services : res.addOns;
       setItems(
         source.map((s) =>
@@ -140,10 +145,9 @@ export function CatalogEditor({ kind, header, labels, onSave, onDelete }: Props)
     }
   };
 
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind]);
+  // The route's loader hands over the catalog when it has it fresh, so the
+  // list is there on the first paint (see preload.tsx).
+  usePreloaded(preloaded, load);
 
   const save = async () => {
     if (!draft) return;

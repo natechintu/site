@@ -50,8 +50,11 @@ import {
   inputCls,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/automation")({
+  ...adminRoute,
+  loader: adminLoader(() => getAutomation()),
   component: Automation,
 });
 
@@ -173,9 +176,9 @@ function Automation() {
   const [teamEmails, setTeamEmails] = useState("");
   const [savingTeam, setSavingTeam] = useState(false);
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof getAutomation>>) => {
     try {
-      const res = await getAutomation();
+      const res = (given ?? (await getAutomation()));
       setData(res);
       setDrafts(Object.fromEntries(res.rules.map((r) => [r.id, { ...r }])));
       setFrom(res.from);
@@ -189,6 +192,7 @@ function Automation() {
       setError(e instanceof Error ? e.message : "Failed to load.");
     }
   };
+  const load = () => loadWith();
 
   const teamList = teamEmails
     .split(/[\s,;]+/)
@@ -209,9 +213,7 @@ function Automation() {
     }
   };
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

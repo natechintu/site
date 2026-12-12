@@ -47,8 +47,11 @@ import {
   prettyDate,
   time12h,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/customers")({
+  ...adminRoute,
+  loader: adminLoader(() => Promise.all([listCustomers(), listAppointments()])),
   component: Customers,
 });
 
@@ -67,11 +70,11 @@ function Customers() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const loadWith = async (given?: [Awaited<ReturnType<typeof listCustomers>>, Awaited<ReturnType<typeof listAppointments>>]) => {
     try {
       // Pull bookings too so a customer's history is one click away rather
       // than another round-trip when the panel opens.
-      const [c, a] = await Promise.all([listCustomers(), listAppointments()]);
+      const [c, a] = (given ?? (await Promise.all([listCustomers(), listAppointments()])));
       setRows(c.clients);
       setBookings(a.bookings);
       setError(null);
@@ -79,10 +82,9 @@ function Customers() {
       setError(e instanceof Error ? e.message : "Failed to load customers.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

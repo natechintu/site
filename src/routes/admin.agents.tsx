@@ -43,8 +43,11 @@ import {
   inputCls,
   money,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/agents")({
+  ...adminRoute,
+  loader: adminLoader(() => listAdminAgents()),
   component: Agents,
 });
 
@@ -114,17 +117,16 @@ function Agents() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
 
-  const load = useCallback(async () => {
+  const loadWith = useCallback(async (given?: Awaited<ReturnType<typeof listAdminAgents>>) => {
     try {
-      setData(await listAdminAgents());
+      setData((given ?? (await listAdminAgents())));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load.");
     }
   }, []);
+  const load = useCallback(() => loadWith(), [loadWith]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

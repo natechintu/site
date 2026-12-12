@@ -25,8 +25,11 @@ import {
   inputCls,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/coupons")({
+  ...adminRoute,
+  loader: adminLoader(() => listAdminCoupons()),
   component: Coupons,
 });
 
@@ -73,19 +76,18 @@ function Coupons() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof listAdminCoupons>>) => {
     try {
-      const res = await listAdminCoupons();
+      const res = (given ?? (await listAdminCoupons()));
       setRows(res.coupons);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load coupons.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const save = async () => {
     if (!draft) return;

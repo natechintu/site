@@ -148,8 +148,19 @@ The ask: a booking system with real Google Calendar sync, plus an admin backend 
     `location` changes the moment a link is clicked, but `<Outlet/>` keeps rendering the old
     page until the new route's code has loaded, so keying on it remounted the OLD page for a
     few frames ("Loading customers…" flashed on the way to Orders). Admin nav links also use
-    `preload="intent"` (code only: admin routes have no loaders; don't set it router-wide,
-    the public routes' loaders would then fire on every hover). `Spinner` waits 350ms before
+    `preload="intent"` (don't set it router-wide: the public routes' loaders would then fire
+    on every hover).
+
+    **Pages open already filled (2026-12-12).** Every admin route has a `loader` built with
+    `adminLoader()` from `components/admin/preload.tsx`, plus the shared `adminRoute` options.
+    Hovering a link fetches the page's data; the router keeps the current page on screen until
+    it arrives (up to 600ms, then the Spinner), and the page seeds its state from
+    `Route.useLoaderData()` via `usePreloaded` / `freshValue` + `useSkipFirst`, skipping its own
+    first fetch when that data is under 5s old. Loaders run on the client only and never throw:
+    on a hard refresh or an error they return null and the page fetches for itself exactly as
+    before. The page's own `load()` is still how it refreshes after an edit. `RouteProgress`
+    draws a 2px bar at the top if a switch takes over 150ms. **A new admin page should follow
+    the same pattern.** `Spinner` waits 350ms before
     showing, so fast loads never flash "Loading…". `.admin-page-in` uses fill-mode
     `backwards`: `both` left an identity transform that broke `position: fixed` children.
 

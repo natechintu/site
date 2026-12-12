@@ -64,8 +64,19 @@ import {
   type TimedItem,
   type TimeOffEntry,
 } from "@/components/admin/calendar/model";
+import { adminLoader, adminRoute, freshValue, useSkipFirst } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/calendar")({
+  ...adminRoute,
+  // Jobs, time off and settings: everything the board needs to draw. Google
+  // events load per visible range after the page opens, as before.
+  loader: adminLoader(() =>
+    Promise.all([
+      listAppointments(),
+      listTimeOffEntries().catch(() => ({ entries: [] as TimeOffEntry[] })),
+      getAdminSettings().catch(() => null),
+    ]),
+  ),
   component: CalendarPage,
 });
 
@@ -234,10 +245,13 @@ function CalendarPage() {
   const fitBox = useFitToScreen();
   // Below xl the rail folds behind the sliders button.
   const [showTools, setShowTools] = useState(false);
-  const [jobs, setJobs] = useState<Job[] | null>(null);
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const pre = Route.useLoaderData();
+  const preset = freshValue(pre);
+  const [jobs, setJobs] = useState<Job[] | null>(() => preset?.[0].bookings ?? null);
+  const [settings, setSettings] = useState<Settings | null>(() => preset?.[2]?.settings ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [timeOff, setTimeOff] = useState<TimeOffEntry[]>([]);
+  const [timeOff, setTimeOff] = useState<TimeOffEntry[]>(() => preset?.[1].entries ?? []);
+  const skipFirst = useSkipFirst(pre);
   const [gcal, setGcal] = useState<{ connected: boolean; events: GEvent[] }>({
     connected: false,
     events: [],
@@ -325,6 +339,7 @@ function CalendarPage() {
   }, []);
 
   useEffect(() => {
+    if (skipFirst()) return;
     loadTimeOff();
     loadJobs();
     getAdminSettings()

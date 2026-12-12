@@ -41,8 +41,11 @@ import {
   prettyDate,
   type Tone,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/payments")({
+  ...adminRoute,
+  loader: adminLoader(() => listOrders()),
   component: Payments,
 });
 
@@ -133,17 +136,16 @@ function Payments() {
     }
   };
 
-  const load = useCallback(async () => {
+  const loadWith = useCallback(async (given?: Awaited<ReturnType<typeof listOrders>>) => {
     try {
-      setData(await listOrders());
+      setData((given ?? (await listOrders())));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load.");
     }
   }, []);
+  const load = useCallback(() => loadWith(), [loadWith]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

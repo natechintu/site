@@ -19,8 +19,11 @@ import { NewAppointmentDialog } from "@/components/admin/NewAppointmentDialog";
 import { PACKAGE_LAYERS, jobColor, packageOf, vehicleLine } from "@/components/admin/calendar/model";
 import { Button, ErrorNote, Spinner, money, prettyDate, time12h } from "@/components/admin/ui";
 import { Card, CardEmpty, Donut, FootStat, HeadLink, Kpi, Muted } from "@/components/admin/dash";
+import { adminLoader, adminRoute, freshValue, useSkipFirst } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/")({
+  ...adminRoute,
+  loader: adminLoader(() => getDashboard({ data: { unit: "month", count: 6 } })),
   component: Dashboard,
 });
 
@@ -44,8 +47,10 @@ type Job = Data["today"][number];
 
 function Dashboard() {
   const navigate = useNavigate();
-  const [data, setData] = useState<Data | null>(null);
+  const pre = Route.useLoaderData();
+  const [data, setData] = useState<Data | null>(() => freshValue(pre));
   const [error, setError] = useState<string | null>(null);
+  const skipFirst = useSkipFirst(pre);
   const [unit, setUnit] = useState<"week" | "month">("month");
   const [count, setCount] = useState(6);
   const [chartMode, setChartMode] = useState<ChartMode>("bars");
@@ -53,6 +58,7 @@ function Dashboard() {
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
+    if (skipFirst()) return;
     let cancelled = false;
     getDashboard({ data: { unit, count } })
       .then((res) => !cancelled && setData(res))

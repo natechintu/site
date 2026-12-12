@@ -39,8 +39,13 @@ import {
   money,
   prettyDate,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, freshValue, useSkipFirst } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/finance")({
+  ...adminRoute,
+  loader: adminLoader(() =>
+    Promise.all([getFinance({ data: { months: 12, unit: "month" } }), listAdminExpenses({ data: {} })]),
+  ),
   component: Finance,
 });
 
@@ -110,8 +115,10 @@ function blankDraft(categories: string[]): Draft {
 }
 
 function Finance() {
-  const [fin, setFin] = useState<Finance | null>(null);
-  const [exp, setExp] = useState<Expenses | null>(null);
+  const pre = Route.useLoaderData();
+  const [fin, setFin] = useState<Finance | null>(() => freshValue(pre)?.[0] ?? null);
+  const [exp, setExp] = useState<Expenses | null>(() => freshValue(pre)?.[1] ?? null);
+  const skipFirst = useSkipFirst(pre);
   const [months, setMonths] = useState(12);
   const [unit, setUnit] = useState<"week" | "month">("month");
   const [error, setError] = useState<string | null>(null);
@@ -133,6 +140,8 @@ function Finance() {
   }, [months, unit]);
 
   useEffect(() => {
+    // The first run is covered by the route loader when its data is fresh.
+    if (skipFirst()) return;
     void load();
   }, [load]);
 

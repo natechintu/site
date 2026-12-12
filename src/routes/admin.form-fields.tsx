@@ -36,8 +36,11 @@ import {
   ToggleChip,
   inputCls,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/form-fields")({
+  ...adminRoute,
+  loader: adminLoader(() => listAdminFormFields()),
   component: FormFields,
 });
 
@@ -77,18 +80,17 @@ function FormFields() {
   if (draft) lastDraft.current = draft;
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const loadWith = async (given?: Awaited<ReturnType<typeof listAdminFormFields>>) => {
     try {
-      setData(await listAdminFormFields());
+      setData((given ?? (await listAdminFormFields())));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load.");
     }
   };
+  const load = () => loadWith();
 
-  useEffect(() => {
-    void load();
-  }, []);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

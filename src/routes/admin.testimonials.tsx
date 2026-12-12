@@ -28,8 +28,11 @@ import {
   ToggleChip,
   inputCls,
 } from "@/components/admin/ui";
+import { adminLoader, adminRoute, usePreloaded } from "@/components/admin/preload";
 
 export const Route = createFileRoute("/admin/testimonials")({
+  ...adminRoute,
+  loader: adminLoader(() => listAdminTestimonials()),
   component: Testimonials,
 });
 
@@ -198,17 +201,16 @@ function Testimonials() {
   const [isNew, setIsNew] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
+  const loadWith = useCallback(async (given?: Awaited<ReturnType<typeof listAdminTestimonials>>) => {
     try {
-      setData(await listAdminTestimonials());
+      setData((given ?? (await listAdminTestimonials())));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load.");
     }
   }, []);
+  const load = useCallback(() => loadWith(), [loadWith]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  usePreloaded(Route.useLoaderData(), loadWith);
 
   const flash = (m: string) => {
     setOk(m);

@@ -150,6 +150,9 @@ its logo/icon, a status Badge and Connect/Manage.
 - `.admin-page-in` (the page enter animation) uses fill-mode `backwards`. With `both` it left
   an identity transform on the page wrapper, which turned every `position: fixed` child into
   one positioned against the page instead of the screen.
+- Pages open with their data already there: each route's `loader` (`adminLoader` in
+  `components/admin/preload.tsx`) fetches on hover, the old page stays up until it lands, and a
+  2px top bar (`RouteProgress`) appears only if that takes over 150ms. See CLAUDE.md #15.
 - Phone rules built into the shared pieces, so pages get them for free: KPI tiles drop their
   icon chip and tighten (two-up rows take half a screen, not a whole one); page subtitles clamp
   to two lines; `TabBar` stays on one line and scrolls sideways instead of wrapping; header
